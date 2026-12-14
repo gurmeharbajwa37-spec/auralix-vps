@@ -665,10 +665,8 @@ pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
     for inst in instances {
         let orphan = repo::get(data.db.pool(), &inst.name).await?.is_none()
             && inst.name.starts_with("auralix-");
-        if orphan {
-            if rt.delete(&inst.name).await.is_ok() {
-                cleaned.push(inst.name);
-            }
+        if orphan && rt.delete(&inst.name).await.is_ok() {
+            cleaned.push(inst.name);
         }
     }
     if cleaned.is_empty() {

@@ -1,0 +1,27 @@
+[Unit]
+Description=Auralix VPS Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=auralix
+Group=auralix
+WorkingDirectory=/opt/auralix-vps
+EnvironmentFile=-/opt/auralix-vps/.env
+ExecStart=/usr/local/bin/auralix-vps
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/auralix-vps
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

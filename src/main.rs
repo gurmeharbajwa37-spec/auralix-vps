@@ -1,0 +1,218 @@
+//! Auralix VPS binary entrypoint.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use auralix_vps::commands::{self, Data};
+use auralix_vps::config::Config;
+use auralix_vps::db::Db;
+use auralix_vps::runtime::{incus, lxd, mock, RuntimeRegistry};
+use auralix_vps::security::redaction::Redactor;
+use poise::serenity_prelude as serenity;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // Load .env before anything reads the environment.
+    let _ = dotenvy::dotenv();
+
+    let config = Arc::new(Config::from_env().map_err(anyhow::Error::from)?);
+
+    // Logging with secret redaction at the formatting layer.
+    let redactor = Arc::new(Redactor::new());
+    redactor.register(&config.discord_token);
+    if let Some(key) = &config.openai_api_key {
+        redactor.register(key);
+    }
+    init_tracing(&config.log_level);
+
+    // Storage.
+    let db = Db::connect(&config.database_url)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if config.auto_migrate {
+        db.migrate().await.map_err(anyhow::Error::from)?;
+    }
+    tracing::info!(target: "boot", "database ready at {}", config.database_url);
+
+    // Runtime backends.
+    let runtimes = build_runtimes(&config, &redactor);
+
+    // Per-guild prefix cache.
+    let mut prefixes = HashMap::new();
+    if let Ok(rows) =
+        sqlx::query_as::<_, (String, String)>("SELECT guild_id, prefix FROM guild_settings")
+            .fetch_all(db.pool())
+            .await
+    {
+        for (gid, pfx) in rows {
+            if let Ok(id) = gid.parse::<u64>() {
+                prefixes.insert(id, pfx);
+            }
+        }
+    }
+
+    let data = Data {
+        config: config.clone(),
+        db,
+        runtimes: Arc::new(runtimes),
+        redactor: redactor.clone(),
+        started_at: chrono::Utc::now(),
+        prefixes: Arc::new(parking_lot::RwLock::new(prefixes)),
+        card_authors: Arc::new(dashmap::DashMap::new()),
+    };
+
+    // Gateway intents. MESSAGE_CONTENT and GUILD_MEMBERS must also be
+    // enabled in the Discord Developer Portal (documented in README).
+    let intents = serenity::GatewayIntents::GUILD_MESSAGES
+        | serenity::GatewayIntents::MESSAGE_CONTENT
+        | serenity::GatewayIntents::GUILD_MEMBERS
+        | serenity::GatewayIntents::GUILD_INVITES;
+
+    let cfg = config.clone();
+    let framework = poise::Framework::builder()
+        .options(poise::FrameworkOptions {
+            commands: commands::command_list(),
+            on_error: |err| Box::pin(commands::on_error(err)),
+            prefix_options: poise::PrefixFrameworkOptions {
+                prefix: Some(cfg.default_prefix.clone().into()),
+                case_insensitive_commands: true,
+                mention_as_prefix: false,
+                stripped_dynamic_prefix: Some(strip_dynamic_prefix),
+                ignore_bots: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .setup(|ctx, ready, _framework| {
+            Box::pin(async move {
+                tracing::info!(target: "boot", "logged in as {}", ready.user.name);
+                // Self-check at startup.
+                let report = auralix_vps::selfcheck::run(&data).await;
+                tracing::info!(target: "boot", "self-check: {}", report.summary());
+                // Presence status.
+                ctx.set_presence(
+                    Some(serenity::gateway::ActivityData::playing(
+                        "managing VPS — &help",
+                    )),
+                    serenity::OnlineStatus::Online,
+                );
+                // Component interaction listener.
+                tokio::spawn(commands::interactions::handle(
+                    Arc::new(data.clone()),
+                    ctx.clone(),
+                ));
+                // Background tasks.
+                auralix_vps::tasks::spawn_all(Arc::new(data.clone())).await;
+                // Optional health endpoint.
+                if data.config.health_enabled {
+                    tokio::spawn(auralix_vps::health_server::serve(Arc::new(data.clone())));
+                }
+                Ok(data)
+            })
+        })
+        .build();
+
+    let mut client = serenity::ClientBuilder::new(&config.discord_token, intents)
+        .framework(framework)
+        .await
+        .map_err(|e| anyhow::anyhow!("gateway connect failed: {e}"))?;
+
+    // Graceful shutdown on SIGINT/SIGTERM.
+    let shard_manager = client.shard_manager.clone();
+    let shutdown = async move {
+        wait_for_shutdown().await;
+        tracing::info!(target: "boot", "shutdown signal received; stopping shards");
+        shard_manager.shutdown_all().await;
+    };
+
+    tokio::select! {
+        res = client.start() => {
+            res.map_err(|e| anyhow::anyhow!("gateway error: {e}"))?;
+        }
+        _ = shutdown => {}
+    }
+
+    tracing::info!(target: "boot", "goodbye");
+    Ok(())
+}
+
+/// Dynamic per-guild prefix: reads the cached guild prefix and returns the
+/// matching slice of the message content.
+fn strip_dynamic_prefix<'a>(
+    _ctx: &'a serenity::Context,
+    msg: &'a serenity::Message,
+    data: &'a Data,
+) -> poise::BoxFuture<'a, Result<Option<&'a str>, auralix_vps::errors::AuralixError>> {
+    Box::pin(async move {
+        let default = &data.config.default_prefix;
+        if msg.content.starts_with(default.as_str()) {
+            return Ok(Some(&msg.content[..default.len()]));
+        }
+        if let Some(guild_id) = msg.guild_id {
+            if let Some(prefix) = data.prefixes.read().get(&guild_id.get()) {
+                if msg.content.starts_with(prefix.as_str()) {
+                    let len = prefix.len();
+                    let content = &msg.content;
+                    return Ok(Some(&content[..len]));
+                }
+            }
+        }
+        Ok(None)
+    })
+}
+
+/// Wait for SIGINT or SIGTERM.
+async fn wait_for_shutdown() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = match signal(SignalKind::terminate()) {
+        Ok(t) => t,
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+fn init_tracing(level: &str) {
+    let filter = tracing_subscriber::EnvFilter::try_new(level)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .compact()
+        .try_init();
+}
+
+fn build_runtimes(config: &Config, redactor: &Arc<Redactor>) -> RuntimeRegistry {
+    let mut registry = RuntimeRegistry::new();
+    match config.runtime {
+        auralix_vps::config::RuntimeKind::Mock => {
+            registry.register("local", Arc::new(mock::MockRuntime::new()));
+        }
+        auralix_vps::config::RuntimeKind::Lxd => {
+            registry.register(
+                "local",
+                Arc::new(lxd::new(
+                    &config.lxd_bin,
+                    config.runtime_timeout,
+                    redactor.clone(),
+                )),
+            );
+        }
+        auralix_vps::config::RuntimeKind::Incus => {
+            registry.register(
+                "local",
+                Arc::new(incus::new(
+                    &config.incus_bin,
+                    config.runtime_timeout,
+                    redactor.clone(),
+                )),
+            );
+        }
+    }
+    registry
+}

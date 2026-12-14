@@ -1,0 +1,259 @@
+//! Typed, validated configuration loaded from the environment.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use crate::errors::{AuralixError, Result};
+use crate::security::validation;
+
+/// Runtime backend selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeKind {
+    /// In-process mock runtime used for testing and dry runs.
+    Mock,
+    /// LXD (lxc binary).
+    Lxd,
+    /// Incus (incus binary).
+    Incus,
+}
+
+impl RuntimeKind {
+    /// Parse from a config string.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "mock" => Ok(Self::Mock),
+            "lxd" => Ok(Self::Lxd),
+            "incus" => Ok(Self::Incus),
+            other => Err(AuralixError::Config(format!(
+                "unknown runtime '{other}' (expected mock, lxd or incus)"
+            ))),
+        }
+    }
+
+    /// Name used in DB rows and cards.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mock => "mock",
+            Self::Lxd => "lxd",
+            Self::Incus => "incus",
+        }
+    }
+}
+
+/// Full application configuration. Every value comes from the environment.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Discord bot token. Never logged, never embedded in messages.
+    pub discord_token: String,
+    /// Default command prefix (per-guild prefixes live in the database).
+    pub default_prefix: String,
+    /// SQLite connection string.
+    pub database_url: String,
+    /// Run embedded migrations at startup.
+    pub auto_migrate: bool,
+    /// tracing env filter string.
+    pub log_level: String,
+    /// User IDs with owner-level permissions.
+    pub owner_ids: HashSet<u64>,
+    /// Runtime backend for the local node.
+    pub runtime: RuntimeKind,
+    /// Binary for LXD.
+    pub lxd_bin: String,
+    /// Binary for Incus.
+    pub incus_bin: String,
+    /// Timeout for external runtime commands.
+    pub runtime_timeout: Duration,
+    /// Free deploy switch (persisted override may disable it).
+    pub free_deploy: bool,
+    /// Per-user concurrent VPS limit.
+    pub free_deploy_limit: u32,
+    /// Global slot cap.
+    pub global_slot_cap: u32,
+    /// Default resources.
+    pub default_cpu: u32,
+    pub default_memory_mb: u32,
+    pub default_disk_gb: u32,
+    /// Hard maximums.
+    pub max_cpu: u32,
+    pub max_memory_mb: u32,
+    pub max_disk_gb: u32,
+    /// Expiration policy.
+    pub expire_default_days: i64,
+    pub expire_warning_days: i64,
+    pub expire_sweep_secs: u64,
+    /// AI / auto-heal policy.
+    pub ai_enabled: bool,
+    pub ai_interval_secs: u64,
+    pub ai_max_vps_per_cycle: u32,
+    pub ai_cooldown_secs: u64,
+    pub openai_api_key: Option<String>,
+    pub openai_model: String,
+    /// Optional internal health endpoint.
+    pub health_enabled: bool,
+    pub health_bind: String,
+    /// Tunnel helpers.
+    pub pinggy_enabled: bool,
+    pub cloudflared_enabled: bool,
+    /// Delete command messages containing secrets.
+    pub delete_secret_messages: bool,
+    /// Brand text used in card footers.
+    pub brand: String,
+}
+
+impl Config {
+    /// Load configuration from the environment, validating every field.
+    pub fn from_env() -> Result<Self> {
+        let prefix = env_str("AURALIX_PREFIX", "&");
+        validation::validate_prefix(&prefix).map_err(|e| AuralixError::Config(e.to_string()))?;
+
+        let discord_token = std::env::var("DISCORD_TOKEN")
+            .map_err(|_| AuralixError::Config("DISCORD_TOKEN is required (set it in .env)".into()))?
+            .trim()
+            .to_string();
+        if discord_token.is_empty() {
+            return Err(AuralixError::Config(
+                "DISCORD_TOKEN is empty; provide a bot token".into(),
+            ));
+        }
+
+        let owner_ids = env_str("AURALIX_OWNER_IDS", "")
+            .split(',')
+            .filter_map(|s| s.trim().parse::<u64>().ok())
+            .collect();
+
+        let database_url = env_str("AURALIX_DATABASE_URL", "sqlite://data/auralix.db");
+        if !database_url.starts_with("sqlite://") && !database_url.starts_with("sqlite:") {
+            return Err(AuralixError::Config(
+                "AURALIX_DATABASE_URL must be a sqlite:// URL".into(),
+            ));
+        }
+
+        let health_bind = env_str("AURALIX_HEALTH_BIND", "127.0.0.1:8081");
+        if !health_bind.contains(':') {
+            return Err(AuralixError::Config(
+                "AURALIX_HEALTH_BIND must be host:port".into(),
+            ));
+        }
+
+        let cfg = Self {
+            discord_token,
+            default_prefix: prefix,
+            database_url,
+            auto_migrate: env_bool("AURALIX_AUTO_MIGRATE", true),
+            log_level: env_str("AURALIX_LOG_LEVEL", "info"),
+            owner_ids,
+            runtime: RuntimeKind::parse(&env_str("AURALIX_RUNTIME", "mock"))?,
+            lxd_bin: env_str("AURALIX_LXD_BIN", "lxc"),
+            incus_bin: env_str("AURALIX_INCUS_BIN", "incus"),
+            runtime_timeout: Duration::from_secs(env_u64("AURALIX_RUNTIME_TIMEOUT_SECS", 60)),
+            free_deploy: env_bool("AURALIX_FREE_DEPLOY", true),
+            free_deploy_limit: env_u64("AURALIX_FREE_DEPLOY_LIMIT", 2) as u32,
+            global_slot_cap: env_u64("AURALIX_GLOBAL_SLOT_CAP", 20) as u32,
+            default_cpu: env_u64("AURALIX_DEFAULT_CPU", 2) as u32,
+            default_memory_mb: env_u64("AURALIX_DEFAULT_MEMORY_MB", 2048) as u32,
+            default_disk_gb: env_u64("AURALIX_DEFAULT_DISK_GB", 20) as u32,
+            max_cpu: env_u64("AURALIX_MAX_CPU", 8) as u32,
+            max_memory_mb: env_u64("AURALIX_MAX_MEMORY_MB", 16384) as u32,
+            max_disk_gb: env_u64("AURALIX_MAX_DISK_GB", 200) as u32,
+            expire_default_days: env_u64("AURALIX_EXPIRE_DEFAULT_DAYS", 30) as i64,
+            expire_warning_days: env_u64("AURALIX_EXPIRE_WARNING_DAYS", 1) as i64,
+            expire_sweep_secs: env_u64("AURALIX_EXPIRE_SWEEP_SECS", 900),
+            ai_enabled: env_bool("AURALIX_AI_ENABLED", true),
+            ai_interval_secs: env_u64("AURALIX_AI_INTERVAL_SECS", 600),
+            ai_max_vps_per_cycle: env_u64("AURALIX_AI_MAX_VPS_PER_CYCLE", 3) as u32,
+            ai_cooldown_secs: env_u64("AURALIX_AI_COOLDOWN_SECS", 900),
+            openai_api_key: std::env::var("AURALIX_OPENAI_API_KEY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+            openai_model: env_str("AURALIX_OPENAI_MODEL", "gpt-4o-mini"),
+            health_enabled: env_bool("AURALIX_HEALTH_ENABLED", false),
+            health_bind,
+            pinggy_enabled: env_bool("AURALIX_PINGGY_ENABLED", true),
+            cloudflared_enabled: env_bool("AURALIX_CLOUDFLARED_ENABLED", true),
+            delete_secret_messages: env_bool("AURALIX_DELETE_SECRET_MESSAGES", true),
+            brand: env_str("AURALIX_BRAND", "Auralix VPS"),
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Cross-field validation.
+    pub fn validate(&self) -> Result<()> {
+        if self.free_deploy_limit == 0 {
+            return Err(AuralixError::Config(
+                "AURALIX_FREE_DEPLOY_LIMIT must be >= 1".into(),
+            ));
+        }
+        if self.global_slot_cap == 0 {
+            return Err(AuralixError::Config(
+                "AURALIX_GLOBAL_SLOT_CAP must be >= 1".into(),
+            ));
+        }
+        if self.default_cpu == 0 || self.default_memory_mb == 0 || self.default_disk_gb == 0 {
+            return Err(AuralixError::Config(
+                "default CPU/memory/disk must be >= 1".into(),
+            ));
+        }
+        if self.default_cpu > self.max_cpu
+            || self.default_memory_mb > self.max_memory_mb
+            || self.default_disk_gb > self.max_disk_gb
+        {
+            return Err(AuralixError::Config(
+                "default resources exceed configured maximums".into(),
+            ));
+        }
+        if self.expire_default_days <= 0 {
+            return Err(AuralixError::Config(
+                "AURALIX_EXPIRE_DEFAULT_DAYS must be positive".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn env_str(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .unwrap_or_else(|_| default.to_string())
+        .trim()
+        .to_string()
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => default,
+    }
+}
+
+fn env_u64(key: &str, default: u64) -> u64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_kind_parses() {
+        assert_eq!(RuntimeKind::parse("mock").unwrap(), RuntimeKind::Mock);
+        assert_eq!(RuntimeKind::parse("LXD").unwrap(), RuntimeKind::Lxd);
+        assert_eq!(RuntimeKind::parse("incus").unwrap(), RuntimeKind::Incus);
+        assert!(RuntimeKind::parse("docker").is_err());
+    }
+
+    #[test]
+    fn env_bool_parses() {
+        std::env::set_var("AURALIX_TEST_BOOL", "true");
+        assert!(env_bool("AURALIX_TEST_BOOL", false));
+        std::env::set_var("AURALIX_TEST_BOOL", "nope");
+        assert!(!env_bool("AURALIX_TEST_BOOL", true));
+    }
+}

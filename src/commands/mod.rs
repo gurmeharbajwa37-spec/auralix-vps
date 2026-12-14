@@ -1,0 +1,300 @@
+//! Prefix command framework: shared types, checks and command wiring.
+//!
+//! All commands are PREFIX commands. No slash commands are registered — ever.
+
+pub mod catalog;
+pub mod interactions;
+pub mod misc;
+pub mod prefix_cmds;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use poise::serenity_prelude as serenity;
+
+use crate::config::Config;
+use crate::db::Db;
+use crate::errors::AuralixError;
+use crate::runtime::RuntimeRegistry;
+use crate::security::redaction::Redactor;
+
+/// Shared application state passed to every command.
+#[derive(Clone)]
+pub struct Data {
+    /// Typed, validated configuration.
+    pub config: Arc<Config>,
+    /// Database handle.
+    pub db: Db,
+    /// Runtime registry (mock/lxd/incus).
+    pub runtimes: Arc<RuntimeRegistry>,
+    /// Secret redactor used by all logging.
+    pub redactor: Arc<Redactor>,
+    /// Bot start time.
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    /// Per-guild prefix cache (guild id -> prefix).
+    pub prefixes: Arc<parking_lot::RwLock<std::collections::HashMap<u64, String>>>,
+    /// Message id -> author id for button authorship enforcement.
+    pub card_authors: Arc<dashmap::DashMap<u64, u64>>,
+}
+
+/// Send a card and remember its author so only they can press its buttons.
+pub async fn send_card(
+    ctx: Context<'_>,
+    card: crate::ui::Card,
+) -> Result<poise::ReplyHandle<'_>, Error> {
+    let handle = ctx.send(card.into_reply()).await?;
+    if let Ok(msg) = handle.message().await {
+        ctx.data()
+            .card_authors
+            .insert(msg.id.get(), ctx.author().id.get());
+    }
+    Ok(handle)
+}
+
+/// Error type for poise.
+pub type Error = AuralixError;
+
+/// Command context.
+pub type Context<'a> = poise::Context<'a, Data, Error>;
+
+/// Resolve the effective prefix for a guild (or the default).
+pub async fn prefix_for(data: &Data, guild_id: Option<u64>) -> String {
+    if let Some(gid) = guild_id {
+        if let Some(p) = data.prefixes.read().get(&gid) {
+            return p.clone();
+        }
+        if let Ok(Some(p)) = crate::db::guilds::get_prefix(data.db.pool(), gid).await {
+            data.prefixes.write().insert(gid, p.clone());
+            return p;
+        }
+    }
+    data.config.default_prefix.clone()
+}
+
+/// Central RBAC actor construction for a command invocation.
+pub async fn actor_for(data: &Data, user_id: u64) -> crate::security::rbac::Actor {
+    use crate::security::rbac::Actor;
+    let is_config_owner = data.config.owner_ids.contains(&user_id);
+    let is_db_admin = crate::db::admins::is_admin(data.db.pool(), user_id)
+        .await
+        .unwrap_or(false);
+    let owns_vps = crate::vps::repo::count_active_by_owner(data.db.pool(), user_id)
+        .await
+        .unwrap_or(0)
+        > 0;
+    Actor {
+        user_id,
+        is_config_owner,
+        is_db_admin,
+        owns_vps,
+    }
+}
+
+/// Central permission gate used by every command check.
+pub async fn check_permission(
+    ctx: Context<'_>,
+    permission: crate::security::rbac::Permission,
+) -> Result<bool, Error> {
+    let user_id = ctx.author().id.get();
+    // Rate limit: per-user global bucket (burst 8 / 30s) — cheap and central.
+    if let Some(wait) =
+        crate::security::ratelimit::shared().check(user_id, "global", 8, Duration::from_secs(30))
+    {
+        return Err(AuralixError::RateLimited(wait.as_secs().max(1)));
+    }
+    let actor = actor_for(ctx.data(), user_id).await;
+    if !actor.satisfies(permission) {
+        let section = section_of(&ctx);
+        let card = crate::ui::denied(
+            &section,
+            &ctx.data().config.brand,
+            &crate::security::rbac::deny_message(permission),
+        );
+        ctx.send(card.into_reply()).await?;
+        return Ok(false);
+    }
+    // Maintenance mode blocks non-admin commands.
+    if permission.min_role() < crate::security::rbac::Role::Admin {
+        if let Some(gid) = ctx.guild_id() {
+            if crate::db::guilds::is_maintenance(ctx.data().db.pool(), gid.get())
+                .await
+                .unwrap_or(false)
+            {
+                let section = section_of(&ctx);
+                let card = crate::ui::info(
+                    &section,
+                    &ctx.data().config.brand,
+                    "Maintenance",
+                    "This server is in maintenance mode. Admins can still run commands.",
+                );
+                ctx.send(card.into_reply()).await?;
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Section name used in footers, derived from the invoked command.
+pub fn section_of(ctx: &Context<'_>) -> String {
+    ctx.command().qualified_name.to_string()
+}
+
+/// Global on_error handler producing friendly cards.
+pub async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
+    use poise::FrameworkError as FE;
+    match error {
+        FE::Command { error, ctx, .. } => {
+            let section = section_of(&ctx);
+            let brand = &ctx.data().config.brand;
+            let card = match &error {
+                AuralixError::RateLimited(secs) => crate::ui::info(
+                    &section,
+                    brand,
+                    "Slow down",
+                    &format!("You are sending commands too fast. Try again in {secs}s."),
+                ),
+                _ => {
+                    let ref_id = crate::security::audit::record(
+                        &ctx.data().db,
+                        ctx.author().id.get(),
+                        ctx.guild_id().map(|g| g.get()),
+                        "command_error",
+                        &section,
+                        "failed",
+                        &error.to_string(),
+                    )
+                    .await;
+                    crate::ui::error(
+                        &section,
+                        brand,
+                        &redact(&ctx.data().redactor, &error.to_string()),
+                        &next_step_for(&error),
+                        &ref_id,
+                    )
+                }
+            };
+            let _ = ctx.send(card.into_reply()).await;
+        }
+        FE::ArgumentParse {
+            error, input, ctx, ..
+        } => {
+            let prefix = prefix_for(ctx.data(), ctx.guild_id().map(|g| g.get())).await;
+            let section = section_of(&ctx);
+            let name = ctx.command().name.to_string();
+            let info = catalog::find(&name);
+            let suggestion = catalog::suggest(&name, 3).map(|c| c.name);
+            let card = crate::ui::usage(
+                &section,
+                &ctx.data().config.brand,
+                &name,
+                &prefix,
+                info.map(|c| c.usage).unwrap_or(&name),
+                info.map(|c| c.example).unwrap_or(&name),
+                suggestion,
+            );
+            let _ = ctx.send(card.into_reply()).await;
+            tracing::debug!(target: "commands", "argument parse failed: {error} input={input:?}");
+        }
+        FE::CooldownHit {
+            remaining_cooldown,
+            ctx,
+            ..
+        } => {
+            let section = section_of(&ctx);
+            let card = crate::ui::info(
+                &section,
+                &ctx.data().config.brand,
+                "Slow down",
+                &format!("Try again in {}s.", remaining_cooldown.as_secs().max(1)),
+            );
+            let _ = ctx.send(card.into_reply()).await;
+        }
+        FE::UnknownCommand {
+            msg,
+            content_start,
+            framework,
+            ..
+        } => {
+            let data = framework.user_data;
+            let prefix = prefix_for(data, msg.guild_id.map(|g| g.get())).await;
+            let raw = &msg.content[content_start as usize..];
+            let first = raw.split_whitespace().next().unwrap_or_default();
+            let suggestion = catalog::suggest(first, 3).map(|c| c.name);
+            let card = crate::ui::usage(
+                "help",
+                &data.config.brand,
+                first,
+                &prefix,
+                &format!("{first} <args>"),
+                suggestion.unwrap_or("help"),
+                suggestion,
+            );
+            let _ = msg
+                .channel_id
+                .send_message(framework.serenity_context, card.into_message())
+                .await;
+        }
+        other => {
+            tracing::warn!(target: "commands", "framework error: {other}");
+        }
+    }
+}
+
+fn next_step_for(error: &AuralixError) -> String {
+    match error {
+        AuralixError::NotFound(_) => {
+            "Check the name with the list command, then try again.".into()
+        }
+        AuralixError::Validation(_) => {
+            "Fix the highlighted problem and run the command again.".into()
+        }
+        AuralixError::Permission(_) => {
+            "Ask an admin if you believe you should have access.".into()
+        }
+        AuralixError::RateLimited(_) => "Wait the shown time and retry.".into(),
+        AuralixError::Runtime(_) | AuralixError::Process(..) => {
+            "A background repair may already be running. Retry in a minute or contact an admin with the reference id."
+                .into()
+        }
+        _ => "If this keeps happening, contact an admin with the reference id.".into(),
+    }
+}
+
+/// Scrub any registered secrets from a user-facing message.
+pub fn redact(redactor: &Redactor, text: &str) -> String {
+    redactor.scrub(text)
+}
+
+/// Parse simple whitespace-separated arguments.
+pub fn split_args(raw: &str) -> Vec<String> {
+    raw.split_whitespace().map(|s| s.to_string()).collect()
+}
+
+/// Helper for guild id extraction from poise context.
+pub fn guild_id_of(ctx: Context<'_>) -> Option<u64> {
+    ctx.guild_id().map(|g| g.get())
+}
+
+/// Build allowed-mentions that never ping roles/everyone.
+pub fn safe_mentions() -> serenity::CreateAllowedMentions {
+    serenity::CreateAllowedMentions::new()
+        .everyone(false)
+        .all_roles(false)
+        .all_users(false)
+}
+
+/// All registered commands (prefix only).
+pub fn command_list() -> Vec<poise::Command<Data, Error>> {
+    vec![
+        misc::help(),
+        misc::quickhelp(),
+        misc::commands(),
+        misc::ping(),
+        misc::about(),
+        misc::status(),
+        misc::userinfo(),
+        prefix_cmds::prefix(),
+        prefix_cmds::set_prefix(),
+    ]
+}

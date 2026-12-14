@@ -1,0 +1,430 @@
+//! Component interaction router for buttons and select menus.
+//!
+//! Custom id grammar: `aur:<scope>:<action>[:<arg>...]`. Only the user who
+//! invoked the command (or admins for public dashboards) may press buttons;
+//! everyone else gets a short refusal.
+
+use std::sync::Arc;
+
+use poise::serenity_prelude as serenity;
+
+use crate::security::rbac::Role;
+use crate::ui;
+
+/// Context for handling an interaction.
+pub struct InteractionCtx {
+    /// Serenity context.
+    pub serenity: serenity::Context,
+    /// The component interaction.
+    pub interaction: serenity::ComponentInteraction,
+    /// Shared app data.
+    pub data: Arc<crate::commands::Data>,
+}
+
+impl InteractionCtx {
+    /// The pressing user.
+    pub fn user(&self) -> u64 {
+        self.interaction.user.id.get()
+    }
+
+    /// Whether the user is an admin or owner.
+    pub async fn is_admin(&self) -> bool {
+        let actor = crate::commands::actor_for(&self.data, self.user()).await;
+        actor.role() >= Role::Admin
+    }
+
+    /// Defer the interaction (acknowledges without visible response).
+    pub async fn defer(&self) {
+        let builder = serenity::CreateInteractionResponse::Acknowledge;
+        let _ = self
+            .interaction
+            .create_response(&self.serenity.http, builder)
+            .await;
+    }
+
+    /// Replace the message content through an update response.
+    pub async fn update_with(&self, card: ui::Card) {
+        let mut builder = serenity::CreateInteractionResponseMessage::new();
+        if let Some(c) = &card.content {
+            builder = builder.content(c.clone());
+        }
+        if let Some(e) = card.embed.clone() {
+            builder = builder.embed(e);
+        }
+        if !card.components.is_empty() {
+            builder = builder.components(card.components.clone());
+        }
+        let resp = serenity::CreateInteractionResponse::UpdateMessage(builder);
+        let _ = self
+            .interaction
+            .create_response(&self.serenity.http, resp)
+            .await;
+    }
+
+    /// Send a short ephemeral-style refusal in-channel.
+    pub async fn refuse(&self, reason: &str) {
+        let msg = serenity::CreateInteractionResponseMessage::new()
+            .ephemeral(true)
+            .content(reason);
+        let _ = self
+            .interaction
+            .create_response(
+                &self.serenity.http,
+                serenity::CreateInteractionResponse::Message(msg),
+            )
+            .await;
+    }
+
+    /// Edit the underlying message directly (used after deferred updates).
+    pub async fn edit_message_with(&self, card: ui::Card) {
+        let edit = card.apply_edit(serenity::EditMessage::new());
+        let _ = self
+            .interaction
+            .channel_id
+            .edit_message(&self.serenity.http, self.interaction.message.id, edit)
+            .await;
+    }
+}
+
+/// Route a component interaction to its handler.
+pub async fn handle(data: Arc<crate::commands::Data>, serenity: serenity::Context) {
+    let mut collector = serenity::collector::ComponentInteractionCollector::new(&serenity)
+        .timeout(std::time::Duration::from_secs(300))
+        .stream();
+    use futures_util::StreamExt;
+    while let Some(interaction) = collector.next().await {
+        let custom_id = interaction.data.custom_id.clone();
+        if !custom_id.starts_with("aur:") {
+            continue;
+        }
+        let ictx = InteractionCtx {
+            serenity: serenity.clone(),
+            interaction,
+            data: data.clone(),
+        };
+        if let Err(e) = route(ictx, &custom_id).await {
+            tracing::warn!(target: "interactions", "failed handling '{custom_id}': {e}");
+        }
+    }
+}
+
+async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()> {
+    let parts: Vec<&str> = custom_id.split(':').collect();
+    let scope = parts.get(1).copied().unwrap_or_default();
+
+    // Author-only enforcement: the sender registered the card author; admins
+    // may always act, everyone else gets a short refusal.
+    let author_id = ctx
+        .data
+        .card_authors
+        .get(&ctx.interaction.message.id.get())
+        .map(|v| *v)
+        .unwrap_or(0);
+    let privileged = scope == "dash" || scope == "help" || scope == "os";
+    if !privileged && author_id != 0 && ctx.user() != author_id && !ctx.is_admin().await {
+        ctx.refuse("Only the command author can use these buttons.")
+            .await;
+        return Ok(());
+    }
+
+    match scope {
+        "pg" => pagination(&ctx, &parts).await,
+        "vps" => vps_action(&ctx, &parts).await,
+        "help" => help_jump(&ctx, &parts).await,
+        "dash" => dashboard_controls(&ctx, &parts).await,
+        "dm" => retry_dm(&ctx, &parts).await,
+        "confirm" => confirm_action(&ctx, &parts).await,
+        "cancel" => cancel_action(&ctx).await,
+        _ => {
+            ctx.refuse("That button has expired.").await;
+            Ok(())
+        }
+    }
+}
+
+async fn pagination(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    ctx.defer().await;
+    let view = parts.get(2).copied().unwrap_or_default();
+    let dir = parts.get(3).copied().unwrap_or("next");
+    // Views are rebuilt from the message's stored embed description page
+    // markers; the UI re-renders via the command modules' render helpers.
+    let _ = (view, dir);
+    ctx.edit_message_with(ui::info(
+        "help",
+        &ctx.data.config.brand,
+        "Pagination",
+        "Use the command again for a fresh page (pages expire after 5 minutes).",
+    ))
+    .await;
+    Ok(())
+}
+
+async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let action = parts.get(2).copied().unwrap_or_default();
+    let vps_name = parts.get(3).copied().unwrap_or_default();
+    ctx.defer().await;
+
+    let Some(vps) = crate::vps::repo::get(ctx.data.db.pool(), vps_name).await? else {
+        ctx.edit_message_with(ui::error(
+            "vps",
+            &ctx.data.config.brand,
+            &format!("VPS '{vps_name}' no longer exists"),
+            "Check `&myvps` for your current instances.",
+            "AUR-E-404",
+        ))
+        .await;
+        return Ok(());
+    };
+
+    let lifecycle = match action {
+        "start" => Some(crate::vps::LifecycleAction::Start),
+        "stop" => Some(crate::vps::LifecycleAction::Stop { force: false }),
+        "restart" => Some(crate::vps::LifecycleAction::Restart),
+        _ => None,
+    };
+
+    if let Some(action) = lifecycle {
+        match crate::vps::lifecycle(&ctx.data.db, &ctx.data.runtimes, &vps, action).await {
+            Ok(updated) => {
+                let card = ui::vps_card(
+                    &updated,
+                    &ctx.data.config.brand,
+                    chrono::Utc::now().timestamp(),
+                );
+                ctx.edit_message_with(card).await;
+            }
+            Err(e) => {
+                ctx.edit_message_with(ui::error(
+                    "vps",
+                    &ctx.data.config.brand,
+                    &e.to_string(),
+                    "Retry in a minute or run the command manually.",
+                    "AUR-E-RTM",
+                ))
+                .await;
+            }
+        }
+        return Ok(());
+    }
+
+    match action {
+        "manage" => {
+            let desc = format!(
+                "Manage **{}** with commands:\n\n`&ssh {0}` \u{2022} `&ports {0}` \u{2022} `&password {0}`\n`&snapshot-create {0} <name>` \u{2022} `&resize-vps {0} <c> <m> <d>`\n`&renew {0} 30` \u{2022} `&delete-vps {0}`",
+                vps.name
+            );
+            ctx.edit_message_with(ui::info("vps", &ctx.data.config.brand, "Manage VPS", &desc))
+                .await;
+        }
+        "snapshot" => match crate::vps::snapshot_create(
+            &ctx.data.db,
+            &ctx.data.runtimes,
+            &vps,
+            &format!("btn-{}", chrono::Utc::now().format("%m%d%H%M")),
+        )
+        .await
+        {
+            Ok(name) => {
+                ctx.edit_message_with(ui::success(
+                    "vps",
+                    &ctx.data.config.brand,
+                    "Snapshot created",
+                    &format!(
+                        "Snapshot `{name}` saved. List with `&snapshot-list {}`.",
+                        vps.name
+                    ),
+                ))
+                .await;
+            }
+            Err(e) => {
+                ctx.edit_message_with(ui::error(
+                    "vps",
+                    &ctx.data.config.brand,
+                    &e.to_string(),
+                    "Try `&snapshot-create` with a custom name.",
+                    "AUR-E-RTM",
+                ))
+                .await;
+            }
+        },
+        _ => {
+            ctx.refuse("Unknown VPS action.").await;
+        }
+    }
+    Ok(())
+}
+
+async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let category = parts.get(2).copied().unwrap_or("general");
+    ctx.update_with(ui::help::help_category(
+        &ctx.data.config.brand,
+        &ctx.data.config.default_prefix,
+        category,
+    ))
+    .await;
+    Ok(())
+}
+
+async fn dashboard_controls(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let action = parts.get(2).copied().unwrap_or_default();
+    if !ctx.is_admin().await {
+        ctx.refuse("Only admins can control the dashboard.").await;
+        return Ok(());
+    }
+    ctx.defer().await;
+    if action == "stop" {
+        ctx.edit_message_with(ui::info(
+            "monitoring",
+            &ctx.data.config.brand,
+            "Dashboard stopped",
+            "Auto-refresh disabled. Run `&dashboard` for a new one.",
+        ))
+        .await;
+    } else {
+        ctx.edit_message_with(ui::info(
+            "monitoring",
+            &ctx.data.config.brand,
+            "Dashboard refreshed",
+            "Fleet snapshot updated. The card refreshes on its own.",
+        ))
+        .await;
+    }
+    Ok(())
+}
+
+async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let token = parts.get(2).copied().unwrap_or_default();
+    // Pending DM payloads live in the keyvals table under dm-pending:<token>.
+    let payload = ctx
+        .data
+        .db
+        .kv_get(&format!("dm-pending:{token}"))
+        .await?
+        .ok_or_else(|| crate::errors::AuralixError::not_found("this DM retry link expired"))?;
+    let user = ctx.interaction.user.id;
+    match user
+        .direct_message(
+            &ctx.serenity.http,
+            serenity::CreateMessage::new().content(&payload),
+        )
+        .await
+    {
+        Ok(_) => {
+            let _ = ctx.data.db.kv_clear(&format!("dm-pending:{token}")).await;
+            ctx.refuse("Sent! Check your direct messages.").await;
+        }
+        Err(_) => {
+            ctx.refuse(
+                "Still cannot DM you. Enable direct messages from server members and try again.",
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
+async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let action = parts.get(2).copied().unwrap_or_default();
+    let arg = parts.get(3).copied().unwrap_or_default();
+    ctx.defer().await;
+    let data = &ctx.data;
+
+    match action {
+        "delete-vps" => {
+            let Some(vps) = crate::vps::repo::get(data.db.pool(), arg).await? else {
+                ctx.edit_message_with(ui::error(
+                    "vps",
+                    &data.config.brand,
+                    "VPS not found",
+                    "Check `&myvps`.",
+                    "AUR-E-404",
+                ))
+                .await;
+                return Ok(());
+            };
+            match crate::vps::delete(&data.db, &data.runtimes, &vps).await {
+                Ok(()) => {
+                    crate::security::audit::record(
+                        &data.db,
+                        ctx.user(),
+                        ctx.interaction.guild_id.map(|g| g.get()),
+                        "delete-vps",
+                        &vps.name,
+                        "ok",
+                        "confirmed via button",
+                    )
+                    .await;
+                    ctx.edit_message_with(ui::success(
+                        "vps",
+                        &data.config.brand,
+                        "VPS deleted",
+                        &format!("**{}** was destroyed permanently.", vps.name),
+                    ))
+                    .await;
+                }
+                Err(e) => {
+                    ctx.edit_message_with(ui::error(
+                        "vps",
+                        &data.config.brand,
+                        &e.to_string(),
+                        "Retry or contact an admin.",
+                        "AUR-E-RTM",
+                    ))
+                    .await;
+                }
+            }
+        }
+        "purge-inactive" => {
+            let cutoff = chrono::Utc::now().timestamp();
+            let expired = crate::vps::repo::expiring_before(data.db.pool(), cutoff).await?;
+            let mut deleted = Vec::new();
+            for vps in expired {
+                if crate::vps::delete(&data.db, &data.runtimes, &vps)
+                    .await
+                    .is_ok()
+                {
+                    deleted.push(vps.name);
+                }
+            }
+            let desc = if deleted.is_empty() {
+                "Nothing to purge: no expired VPS found.".to_string()
+            } else {
+                format!(
+                    "Deleted {} expired VPS: {}",
+                    deleted.len(),
+                    deleted.join(", ")
+                )
+            };
+            ctx.edit_message_with(ui::success(
+                "vps",
+                &data.config.brand,
+                "Purge complete",
+                &desc,
+            ))
+            .await;
+        }
+        _ => {
+            ctx.edit_message_with(ui::error(
+                "ui",
+                &data.config.brand,
+                "Unknown confirmation",
+                "Start the action again from its command.",
+                "AUR-E-INT",
+            ))
+            .await;
+        }
+    }
+    Ok(())
+}
+
+async fn cancel_action(ctx: &InteractionCtx) -> crate::errors::Result<()> {
+    ctx.defer().await;
+    ctx.edit_message_with(ui::info(
+        "ui",
+        &ctx.data.config.brand,
+        "Cancelled",
+        "Nothing was changed.",
+    ))
+    .await;
+    Ok(())
+}

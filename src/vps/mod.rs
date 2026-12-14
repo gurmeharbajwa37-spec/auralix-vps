@@ -4,7 +4,9 @@
 
 pub mod expiry;
 pub mod health;
+pub mod jobs;
 pub mod models;
+pub mod osimages;
 pub mod quota;
 pub mod repo;
 

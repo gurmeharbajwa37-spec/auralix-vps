@@ -48,6 +48,12 @@ impl Card {
         self
     }
 
+    /// Add one component row, keeping any existing rows.
+    pub fn push_component(mut self, row: serenity::CreateActionRow) -> Self {
+        self.components.push(row);
+        self
+    }
+
     /// Convert into a poise reply.
     pub fn into_reply(self) -> poise::CreateReply {
         let mut reply = poise::CreateReply::default();

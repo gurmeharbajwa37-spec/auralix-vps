@@ -3,9 +3,12 @@
 //! All commands are PREFIX commands. No slash commands are registered — ever.
 
 pub mod catalog;
+pub mod dm;
 pub mod interactions;
 pub mod misc;
 pub mod prefix_cmds;
+pub mod vps;
+pub mod vps_admin;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -296,5 +299,37 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         misc::userinfo(),
         prefix_cmds::prefix(),
         prefix_cmds::set_prefix(),
+        vps::deploy(),
+        vps::deploy_status(),
+        vps::myvps(),
+        vps::vpsinfo(),
+        vps::start(),
+        vps::stop(),
+        vps::restart_vps(),
+        vps::delete_vps(),
+        vps::resize_vps(),
+        vps::clone_vps(),
+        vps::backup_vps(),
+        vps::restore_vps(),
+        vps::migrate_vps(),
+        vps::snapshot_create(),
+        vps::snapshot_list(),
+        vps::snapshot_delete(),
+        vps::renew(),
+        vps::os_list(),
+        vps::list_all(),
+        vps::lxc_list(),
+        vps::lxc_instance_find(),
+        vps_admin::renew_vps(),
+        vps_admin::setexpire(),
+        vps_admin::removeexpire(),
+        vps_admin::extendexpire(),
+        vps_admin::suspend_vps(),
+        vps_admin::unsuspend_vps(),
+        vps_admin::suspension_logs(),
+        vps_admin::stop_vps_all(),
+        vps_admin::purge_inactive(),
+        vps_admin::cleanup_safe(),
+        vps_admin::claim(),
     ]
 }

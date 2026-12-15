@@ -254,9 +254,87 @@ pub async fn resize(
 /// Delete a VPS permanently (runtime first, then DB).
 pub async fn delete(db: &Db, runtimes: &RuntimeRegistry, vps: &Vps) -> Result<()> {
     let runtime = runtimes.for_node(&vps.node)?;
-    runtime.delete(&vps.name).await?;
+    match runtime.delete(&vps.name).await {
+        Ok(()) => {}
+        // The instance may already be gone from the runtime (manual removal,
+        // mock runtime reset); the DB row should still be retired.
+        Err(AuralixError::NotFound(_)) => {}
+        Err(e) => return Err(e),
+    }
     repo::mark_deleted(db.pool(), &vps.id).await?;
     Ok(())
+}
+
+/// Reinstall a VPS in place: destroy the instance and create a fresh one from
+/// its OS image with the same name, owner, node and resources. The root
+/// password is rotated for the fresh guest. Returns the updated row.
+pub async fn reinstall(
+    db: &Db,
+    runtimes: &RuntimeRegistry,
+    redactor: &crate::security::redaction::Redactor,
+    vps: &Vps,
+) -> Result<Vps> {
+    let image = osimages::resolve(Some(&vps.os))?;
+    let runtime = runtimes.for_node(&vps.node)?;
+    let kvm = match runtime.info(&vps.name).await {
+        Ok(inst) => inst.kvm,
+        Err(_) => false,
+    };
+
+    // Remove the old instance; a missing instance is fine on reinstall.
+    if let Err(e) = runtime.delete(&vps.name).await {
+        if !matches!(e, AuralixError::NotFound(_)) {
+            return Err(e);
+        }
+    }
+
+    let spec = VmSpec {
+        name: vps.name.clone(),
+        image: image.image,
+        os: image.key,
+        cpu: vps.cpu,
+        memory_mb: vps.memory_mb,
+        disk_gb: vps.disk_gb,
+        kvm,
+        node: vps.node.clone(),
+    };
+    let created = runtime.create(&spec).await?;
+    if created.status != "running" {
+        let _ = runtime.start(&vps.name).await;
+    }
+    let ip = runtime
+        .wait_ip(&vps.name, Duration::from_secs(45))
+        .await
+        .ok()
+        .or(created.ip);
+    if let Some(ip) = &ip {
+        repo::set_address(db.pool(), &vps.id, ip, None).await?;
+    }
+    repo::set_status(db.pool(), &vps.id, "running").await?;
+
+    // Fresh credentials for the fresh guest; the stored password is rotated so
+    // stale credentials never survive a reinstall.
+    let password =
+        crate::access::password::rotate_password(db.pool(), redactor, &vps.id, "root").await?;
+    let _ = runtime.set_password(&vps.name, "root", &password).await;
+
+    // Re-create port forwarding devices recorded in the database.
+    if let Ok(ports) = crate::network::ports::list_ports(db.pool(), &vps.id).await {
+        for p in ports {
+            if let Ok(port) = u16::try_from(p.port) {
+                let _ = runtime.port_add(&vps.name, port, port, &p.protocol).await;
+            }
+        }
+    }
+    // Snapshots belonged to the discarded instance.
+    let _ = sqlx::query("DELETE FROM snapshots WHERE vps_id = ?")
+        .bind(&vps.id)
+        .execute(db.pool())
+        .await;
+    tracing::info!(target: "vps", "reinstalled {} ({})", vps.name, vps.id);
+    repo::get(db.pool(), &vps.id)
+        .await?
+        .ok_or_else(|| AuralixError::runtime("VPS row disappeared mid-reinstall"))
 }
 
 /// Clone a VPS to a new name.

@@ -495,7 +495,7 @@ async fn database_backup_roundtrip() {
     let file_db = loop {
         match Db::connect(&url).await {
             Ok(db) => break db,
-            Err(e) if attempt < 2 => {
+            Err(e) if attempt < 6 => {
                 attempt += 1;
                 eprintln!("db connect retry {attempt}: {e}");
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;

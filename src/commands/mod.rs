@@ -12,6 +12,7 @@ pub mod events;
 pub mod interactions;
 pub mod invites;
 pub mod logging;
+pub mod manage;
 pub mod misc;
 pub mod monitoring;
 pub mod network;
@@ -337,6 +338,7 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         vps::deploy_status(),
         vps::myvps(),
         vps::vpsinfo(),
+        manage::manage(),
         vps::start(),
         vps::stop(),
         vps::restart_vps(),

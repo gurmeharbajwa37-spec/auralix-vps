@@ -124,11 +124,11 @@ pub fn validate_resources(
 /// Validate a Discord snowflake id string.
 pub fn validate_snowflake(id: &str) -> Result<u64> {
     let cleaned = id.trim().trim_start_matches('<').trim_end_matches('>');
+    let cleaned = cleaned.strip_prefix("@").unwrap_or(cleaned);
     let cleaned = cleaned
-        .strip_prefix("@")
-        .or_else(|| cleaned.strip_prefix("#"))
-        .or_else(|| cleaned.strip_prefix("!"))
-        .or_else(|| cleaned.strip_prefix("&"))
+        .strip_prefix('!')
+        .or_else(|| cleaned.strip_prefix('#'))
+        .or_else(|| cleaned.strip_prefix('&'))
         .unwrap_or(cleaned);
     cleaned
         .parse::<u64>()
@@ -244,6 +244,8 @@ mod tests {
             123456789012345678
         );
         assert_eq!(validate_snowflake("<@123>").unwrap(), 123);
+        assert_eq!(validate_snowflake("<@!123>").unwrap(), 123);
+        assert_eq!(validate_snowflake("<@&456>").unwrap(), 456);
         assert!(validate_snowflake("abc").is_err());
     }
 

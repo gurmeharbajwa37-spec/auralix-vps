@@ -146,6 +146,11 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
         "confirm" => confirm_action(&ctx, &parts).await,
         "cancel" => cancel_action(&ctx).await,
         "create" => create_action(&ctx, &parts).await,
+        "manage" => {
+            let action = parts.get(2).copied().unwrap_or_default();
+            let vps_ref = parts.get(3).copied().unwrap_or_default();
+            crate::commands::manage::handle_action(&ctx, action, vps_ref).await
+        }
         _ => {
             ctx.refuse("That button has expired.").await;
             Ok(())
@@ -241,12 +246,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
 
     match action {
         "manage" => {
-            let desc = format!(
-                "**{0}** \u{2014} manage with commands:\n\n**Power** `&start {0}` \u{2022} `&stop {0}` \u{2022} `&restart-vps {0}`\n**Access** `&ssh {0}` \u{2022} `&password {0}` \u{2022} `&password-rotate {0}` \u{2022} `&ssh-add-key {0} <key>` \u{2022} `&terminal {0}`\n**Network** `&ports {0}` \u{2022} `&ports-add-user {0} <port>`\n**Size** `&resize-vps {0} <cpu> <mem_mb> <disk_gb>` \u{2022} `&renew {0} 30`\n**Backup** `&snapshot-create {0} <name>` \u{2022} `&backup-vps {0}`\n**Remove** `&delete-vps {0}`",
-                vps.name
-            );
-            let card = ui::info("vps", &ctx.data.config.brand, "Manage VPS", &desc)
-                .components(vec![ui::components::vps_action_row(&vps.id)]);
+            let card = crate::commands::manage::open_card(&ctx.data, ctx.user(), &vps).await;
             ctx.edit_message_with(card).await;
         }
         "snapshot" => match crate::vps::snapshot_create(

@@ -54,6 +54,7 @@ Verify an install without Discord:
 &create 2 2 20            guided deploy: pick node, type and OS (password by DM)
 &create 2 2 20 @user      admins: create a VPS owned by another user
 &myvps             your instances
+&manage            button panel to manage your VPS (admins: &manage @user)
 &ssh web-1         SSH details by DM
 &set-prefix $      per-guild prefix (admins)
 ```

@@ -42,6 +42,36 @@ pub async fn deliver_secret(ctx: Context<'_>, title: &str, body: &str) -> Result
     }
 }
 
+/// Deliver a secret payload to a Discord user by id. Used by component
+/// handlers (no poise command context). On failure the payload is parked so
+/// the Retry DM button can deliver it later; `Ok(Some(token))` is returned.
+/// The payload is never posted to a channel.
+pub async fn dm_or_park(
+    http: &serenity::Http,
+    data: &crate::commands::Data,
+    target: u64,
+    title: &str,
+    body: &str,
+) -> Result<Option<String>> {
+    let payload = format!("{title}\n\n{body}\n\n(Auralix VPS never posts secrets in channels.)");
+    let dm = serenity::UserId::new(target)
+        .direct_message(http, serenity::CreateMessage::new().content(&payload))
+        .await;
+    match dm {
+        Ok(_) => Ok(None),
+        Err(_) => {
+            let token = secrets::generate_token(16)?;
+            data.db
+                .kv_set(&format!("dm-pending:{token}"), &payload)
+                .await?;
+            data.db
+                .kv_set(&format!("dm-target:{token}"), &target.to_string())
+                .await?;
+            Ok(Some(token))
+        }
+    }
+}
+
 /// Parked DM payload lookup (used by the retry button handler).
 pub async fn parked(ctx_data: &crate::commands::Data, token: &str) -> Result<Option<String>> {
     ctx_data.db.kv_get(&format!("dm-pending:{token}")).await

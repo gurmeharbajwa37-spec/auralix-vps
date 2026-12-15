@@ -127,6 +127,15 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Show the full card for one of your VPS",
     },
     CommandInfo {
+        name: "manage",
+        aliases: &["mng"],
+        usage: "manage [vps] [@user]",
+        example: "manage vps-abc12345",
+        category: "vps",
+        permission: Permission::VpsUser,
+        description: "Button panel to manage a VPS (admins may target another user)",
+    },
+    CommandInfo {
         name: "start",
         aliases: &[],
         usage: "start <name>",
@@ -1448,6 +1457,14 @@ mod tests {
         assert!(create.aliases.contains(&"deploy"));
         assert_eq!(find("deploy").map(|c| c.name), Some("create"));
         assert_eq!(create.usage, "create <ram_gb> <cpu> <disk_gb> [@user]");
+    }
+
+    #[test]
+    fn manage_is_catalogued() {
+        let manage = find("manage").expect("manage entry");
+        assert_eq!(manage.name, "manage");
+        assert_eq!(manage.permission, Permission::VpsUser);
+        assert_eq!(manage.usage, "manage [vps] [@user]");
     }
 
     #[test]

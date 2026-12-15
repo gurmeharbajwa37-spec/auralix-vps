@@ -156,6 +156,139 @@ pub fn create_cancel_row(token: &str) -> serenity::CreateActionRow {
     .style(serenity::ButtonStyle::Secondary)])
 }
 
+/// Action rows for the `&manage` panel. The destructive Delete button is only
+/// included for bot admins.
+pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::CreateActionRow> {
+    let power = serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(format!("aur:manage:start:{vps_id}"))
+            .label("Start")
+            .style(serenity::ButtonStyle::Success),
+        serenity::CreateButton::new(format!("aur:manage:stop:{vps_id}"))
+            .label("Stop")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:restart:{vps_id}"))
+            .label("Restart")
+            .style(serenity::ButtonStyle::Primary),
+        serenity::CreateButton::new(format!("aur:manage:reinstall:{vps_id}"))
+            .label("Reinstall")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
+            .label("Refresh")
+            .style(serenity::ButtonStyle::Secondary),
+    ]);
+    let tools = serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(format!("aur:manage:ssh:{vps_id}"))
+            .label("SSH")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:sshx:{vps_id}"))
+            .label("SSHX")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:pinggy:{vps_id}"))
+            .label("Pinggy")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
+            .label("Status")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:health:{vps_id}"))
+            .label("Health")
+            .style(serenity::ButtonStyle::Secondary),
+    ]);
+    let mut rows = vec![power, tools];
+    if include_delete {
+        rows.push(serenity::CreateActionRow::Buttons(vec![
+            serenity::CreateButton::new(format!("aur:manage:delete:{vps_id}"))
+                .label("Delete VPS")
+                .style(serenity::ButtonStyle::Danger),
+        ]));
+    }
+    rows
+}
+
+/// Single action row used on manage notice cards to keep the panel close by.
+pub fn manage_action_tools_row(vps_id: &str) -> serenity::CreateActionRow {
+    serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
+            .label("Status")
+            .style(serenity::ButtonStyle::Secondary),
+        serenity::CreateButton::new(format!("aur:manage:health:{vps_id}"))
+            .label("Health")
+            .style(serenity::ButtonStyle::Secondary),
+    ])
+}
+
+/// Back button that re-renders the manage panel for the VPS.
+pub fn manage_back_row(vps_id: &str) -> serenity::CreateActionRow {
+    serenity::CreateActionRow::Buttons(vec![serenity::CreateButton::new(format!(
+        "aur:manage:refresh:{vps_id}"
+    ))
+    .label("Back to panel")
+    .style(serenity::ButtonStyle::Secondary)])
+}
+
+/// VPS picker shown by `&manage` when the user has more than one instance.
+pub fn manage_pick_select(vpses: &[(String, String, String)]) -> serenity::CreateActionRow {
+    let options: Vec<serenity::CreateSelectMenuOption> = vpses
+        .iter()
+        .take(25)
+        .map(|(id, label, detail)| {
+            serenity::CreateSelectMenuOption::new(label.clone(), id.clone())
+                .description(detail.clone())
+        })
+        .collect();
+    serenity::CreateActionRow::SelectMenu(
+        serenity::CreateSelectMenu::new(
+            "aur:manage:pick",
+            serenity::CreateSelectMenuKind::String { options },
+        )
+        .placeholder("Select a VPS to manage"),
+    )
+}
+
+/// Confirm/cancel buttons for reinstalling a VPS.
+pub fn manage_reinstall_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
+    vec![serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(format!("aur:manage:reinstallgo:{vps_id}"))
+            .label("Confirm reinstall")
+            .style(serenity::ButtonStyle::Danger),
+        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
+            .label("Cancel")
+            .style(serenity::ButtonStyle::Secondary),
+    ])]
+}
+
+/// Confirm/cancel buttons for admin deletion of a VPS.
+pub fn manage_delete_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
+    vec![serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(format!("aur:manage:deletego:{vps_id}"))
+            .label("Confirm delete")
+            .style(serenity::ButtonStyle::Danger),
+        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
+            .label("Cancel")
+            .style(serenity::ButtonStyle::Secondary),
+    ])]
+}
+
+/// Port picker for the Pinggy tunnel button.
+pub fn manage_pinggy_select(vps_id: &str, ports: &[(u16, String)]) -> serenity::CreateActionRow {
+    let options: Vec<serenity::CreateSelectMenuOption> = ports
+        .iter()
+        .take(25)
+        .map(|(port, protocol)| {
+            serenity::CreateSelectMenuOption::new(
+                format!("Port {port}/{protocol}"),
+                format!("{port}/{protocol}"),
+            )
+        })
+        .collect();
+    serenity::CreateActionRow::SelectMenu(
+        serenity::CreateSelectMenu::new(
+            format!("aur:manage:pinggypick:{vps_id}"),
+            serenity::CreateSelectMenuKind::String { options },
+        )
+        .placeholder("Select the port to expose with Pinggy"),
+    )
+}
+
 /// Select menu for help categories.
 pub fn help_select(categories: &[String]) -> serenity::CreateActionRow {
     let options: Vec<serenity::CreateSelectMenuOption> = categories
@@ -199,6 +332,50 @@ mod tests {
             let json = serde_json::to_string(&row).expect("component json");
             assert!(json.contains("\"custom_id\":\"aur:create:"), "{json}");
             assert!(json.contains(token), "{json}");
+        }
+    }
+
+    #[test]
+    fn manage_rows_hide_delete_from_non_admins() {
+        let user_rows = manage_action_rows("vps-abc", false);
+        let admin_rows = manage_action_rows("vps-abc", true);
+        assert_eq!(user_rows.len(), 2);
+        assert_eq!(admin_rows.len(), 3);
+        let user_json = serde_json::to_string(&user_rows).expect("json");
+        let admin_json = serde_json::to_string(&admin_rows).expect("json");
+        assert!(user_json.contains("aur:manage:start:vps-abc"));
+        assert!(user_json.contains("aur:manage:reinstall:vps-abc"));
+        assert!(user_json.contains("aur:manage:ssh:vps-abc"));
+        assert!(user_json.contains("aur:manage:sshx:vps-abc"));
+        assert!(user_json.contains("aur:manage:pinggy:vps-abc"));
+        assert!(user_json.contains("aur:manage:status:vps-abc"));
+        assert!(user_json.contains("aur:manage:health:vps-abc"));
+        assert!(!user_json.contains("aur:manage:delete:"));
+        assert!(admin_json.contains("aur:manage:delete:vps-abc"));
+    }
+
+    #[test]
+    fn manage_pickers_and_confirms_render() {
+        let pick = manage_pick_select(&[(
+            "vps-abc".to_string(),
+            "box-1".to_string(),
+            "running".to_string(),
+        )]);
+        let json = serde_json::to_string(&pick).expect("json");
+        assert!(json.contains("\"custom_id\":\"aur:manage:pick\""));
+        assert!(json.contains("vps-abc"));
+
+        let pinggy = manage_pinggy_select("vps-abc", &[(25565, "tcp".to_string())]);
+        let json = serde_json::to_string(&pinggy).expect("json");
+        assert!(json.contains("aur:manage:pinggypick:vps-abc"));
+        assert!(json.contains("25565/tcp"));
+
+        for rows in [
+            manage_reinstall_confirm_rows("vps-abc"),
+            manage_delete_confirm_rows("vps-abc"),
+        ] {
+            let json = serde_json::to_string(&rows).expect("json");
+            assert!(json.contains("aur:manage:refresh:vps-abc"));
         }
     }
 }

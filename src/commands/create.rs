@@ -16,7 +16,7 @@ use crate::config::RuntimeKind;
 use crate::db::{admins, guilds};
 use crate::errors::{AuralixError, Result as AResult};
 use crate::security::rbac::{Permission, Role};
-use crate::security::{secrets, validation};
+use crate::security::validation;
 use crate::ui;
 use crate::vps::createflow::CreateFlow;
 use crate::vps::{jobs, osimages, quota, repo};
@@ -610,23 +610,7 @@ async fn deliver_secret(
     title: &str,
     body: &str,
 ) -> AResult<Option<String>> {
-    let payload = format!("{title}\n\n{body}\n\n(Auralix VPS never posts secrets in channels.)");
-    let dm = serenity::UserId::new(target)
-        .direct_message(http, serenity::CreateMessage::new().content(&payload))
-        .await;
-    match dm {
-        Ok(_) => Ok(None),
-        Err(_) => {
-            let token = secrets::generate_token(16)?;
-            data.db
-                .kv_set(&format!("dm-pending:{token}"), &payload)
-                .await?;
-            data.db
-                .kv_set(&format!("dm-target:{token}"), &target.to_string())
-                .await?;
-            Ok(Some(token))
-        }
-    }
+    crate::commands::dm::dm_or_park(http, data, target, title, body).await
 }
 
 async fn edit_card(

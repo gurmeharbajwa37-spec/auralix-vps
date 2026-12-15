@@ -60,6 +60,74 @@ pub fn new_name() -> Result<String> {
     ))
 }
 
+/// Turn a Discord username/display name into a VPS-name slug.
+///
+/// Lowercases ASCII, replaces separators with single dashes and splits
+/// letter↔digit boundaries so `user123usa` becomes `user-123-usa`.
+pub fn slug_username(username: &str) -> String {
+    let lowered = username.trim().trim_start_matches('@').to_ascii_lowercase();
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    let mut last_dash = true;
+    for ch in lowered.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if let Some(prev_ch) = prev {
+                if prev_ch.is_ascii_alphabetic() != ch.is_ascii_alphabetic() && !last_dash {
+                    out.push('-');
+                }
+            }
+            out.push(ch);
+            prev = Some(ch);
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+            prev = None;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn trim_base(base: &str, max_len: usize) -> String {
+    let mut b: String = base.chars().take(max_len).collect();
+    while b.ends_with('-') {
+        b.pop();
+    }
+    if b.is_empty() {
+        "user".to_string()
+    } else {
+        b
+    }
+}
+
+/// VPS name following the owner's Discord username, e.g.
+/// `user123usa` → `user-123-usa-vps`.
+pub fn name_for_username(username: &str) -> String {
+    let slug = slug_username(username);
+    let base = if slug.is_empty() {
+        "user".to_string()
+    } else {
+        slug
+    };
+    let suffix = "-vps";
+    let trimmed = trim_base(&base, 32 - suffix.len());
+    format!("{trimmed}{suffix}")
+}
+
+/// Numbered variant used to resolve collisions: `base`, `base-2`, `base-3`…
+pub fn numbered_name(base: &str, n: u32) -> String {
+    if n <= 1 {
+        return base.to_string();
+    }
+    let suffix = format!("-{n}");
+    let max_base = 32usize.saturating_sub(suffix.len());
+    let trimmed = trim_base(base, max_base);
+    format!("{trimmed}{suffix}")
+}
+
 impl CreateFlow {
     /// Assemble a new request. Resources are validated by the caller with
     /// [`CreateFlow::validate_resources`] so the configured maxima apply.
@@ -84,6 +152,12 @@ impl CreateFlow {
             image: None,
             created_at: chrono::Utc::now().timestamp(),
         })
+    }
+
+    /// Override the pre-generated name (validated).
+    pub fn with_name(mut self, name: &str) -> Result<Self> {
+        self.name = validation::validate_vps_name(name)?;
+        Ok(self)
     }
 
     /// Validate the resource request against the configured maxima.
@@ -208,6 +282,26 @@ mod tests {
             let name = new_name().expect("name");
             assert!(validation::validate_vps_name(&name).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn names_follow_discord_username() {
+        assert_eq!(slug_username("@user123usa"), "user-123-usa");
+        assert_eq!(name_for_username("user123usa"), "user-123-usa-vps");
+        assert_eq!(name_for_username("John_Doe.99"), "john-doe-99-vps");
+        assert_eq!(name_for_username("---"), "user-vps");
+        assert!(validation::validate_vps_name(&name_for_username("user123usa")).is_ok());
+        let long = name_for_username(&"abcdefghij".repeat(6));
+        assert!(long.len() <= 32);
+        assert!(long.ends_with("-vps"));
+        assert!(validation::validate_vps_name(&long).is_ok());
+        assert_eq!(numbered_name("user-123-usa-vps", 2), "user-123-usa-vps-2");
+        let long_num = numbered_name(&name_for_username(&"abcdefghij".repeat(6)), 12);
+        assert!(long_num.len() <= 32);
+        assert!(
+            validation::validate_vps_name(&long_num).is_ok(),
+            "{long_num}"
+        );
     }
 
     #[test]

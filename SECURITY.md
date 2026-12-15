@@ -78,8 +78,10 @@ webpki 0.103.17, which include the fixes.
 
 - `&create` (alias `&deploy`) secrets are generated server-side; users should rotate with
   `&password-rotate` after first login (one command, DM-delivered).
-- Shareable terminal sessions use the `sshx` binary when present; otherwise a token-
-  protected web-terminal link is issued and the operator must expose the internal
-  endpoint deliberately.
+- Shareable terminal sessions use the `sshx` binary when present. The resulting
+  `sshx.io` link grants terminal access and is treated as a secret (DM-only, never
+  posted publicly, 30-minute lifetime, shell scoped to the VPS guest). Without the
+  `sshx` binary a token-protected web-terminal link is issued and the operator must
+  expose the internal endpoint deliberately.
 - Node agent remote execution trusts the node operator; agent responses are treated as
   data, never as commands.

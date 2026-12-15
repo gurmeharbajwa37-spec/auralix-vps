@@ -536,10 +536,100 @@ pub async fn share_terminal(
     };
     match load_vps(&ctx, &name).await {
         Ok(row) => {
-            let sshx_available = crate::process::binary_exists("sshx");
+            if crate::access::sshx::available() {
+                match crate::access::sshx::start_session(&row).await {
+                    Ok(url) => {
+                        crate::security::audit::record(
+                            &data.db,
+                            ctx.author().id.get(),
+                            ctx.guild_id().map(|g| g.get()),
+                            "share-terminal",
+                            &row.name,
+                            "ok",
+                            &format!("sshx.io link for {target}"),
+                        )
+                        .await;
+                        let body = format!(
+                            "SSHX web terminal for **{}** shared with you by <@{}> (valid up to 30 minutes):\n\n{}\n\nAnyone with this link can open a web terminal in the VPS guest. Keep it private.",
+                            row.name,
+                            ctx.author().id,
+                            url
+                        );
+                        match crate::commands::dm::dm_or_park(
+                            ctx.http(),
+                            data,
+                            target,
+                            "Shared SSHX terminal",
+                            &body,
+                        )
+                        .await
+                        {
+                            Ok(None) => {
+                                send_card(
+                                    ctx,
+                                    ui::success(
+                                        "access",
+                                        brand,
+                                        "Session shared",
+                                        &format!(
+                                            "An **sshx.io** terminal session for **{}** was created and its link was sent by DM to <@{target}> (valid up to 30 minutes).",
+                                            row.name
+                                        ),
+                                    ),
+                                )
+                                .await?;
+                            }
+                            Ok(Some(token)) => {
+                                let desc = format!(
+                                    "I created an **sshx.io** terminal session for **{}** but could not DM the link to <@{target}>, so I did not post it here.\n\nAsk them to enable **Direct messages from server members**, then press **Retry DM**.",
+                                    row.name
+                                );
+                                let card = ui::Card::new()
+                                    .embed(|_e| {
+                                        ui::card::base_embed(
+                                            "Could not DM SSHX link",
+                                            &desc,
+                                            ui::tokens::WARNING,
+                                            "access",
+                                            brand,
+                                        )
+                                    })
+                                    .components(vec![ui::components::retry_dm_row(&token)]);
+                                send_card(ctx, card).await?;
+                            }
+                            Err(e) => {
+                                send_card(
+                                    ctx,
+                                    ui::error(
+                                        "access",
+                                        brand,
+                                        &e.to_string(),
+                                        "Try again later.",
+                                        "AUR-E-DM",
+                                    ),
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        send_card(
+                            ctx,
+                            ui::error(
+                                "access",
+                                brand,
+                                &e.to_string(),
+                                "Try again later or check `&tunnel-status`.",
+                                "AUR-E-RTM",
+                            ),
+                        )
+                        .await?;
+                    }
+                }
+                return Ok(());
+            }
             let share =
-                terminal::create_share(data.db.pool(), &row.id, target, 1800, sshx_available)
-                    .await?;
+                terminal::create_share(data.db.pool(), &row.id, target, 1800, false).await?;
             crate::security::audit::record(
                 &data.db,
                 ctx.author().id.get(),
@@ -550,7 +640,19 @@ pub async fn share_terminal(
                 &format!("for {target}"),
             )
             .await;
-            send_card(ctx, ui::success("access", brand, "Session shared", &format!("A {kind} session for **{name}** was created for <@{target}> (valid 30 minutes).", kind = share.kind))).await?;
+            send_card(
+                ctx,
+                ui::success(
+                    "access",
+                    brand,
+                    "Session shared",
+                    &format!(
+                        "A {} session for **{}** was created for <@{}> (valid 30 minutes).",
+                        share.kind, row.name, target
+                    ),
+                ),
+            )
+            .await?;
         }
         Err(e) => {
             send_card(

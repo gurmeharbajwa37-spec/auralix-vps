@@ -330,25 +330,42 @@ fn selected_string(ctx: &InteractionCtx) -> Option<String> {
     }
 }
 
-async fn fail_notice(ctx: &InteractionCtx, vps_id: &str, title: &str, err: &AuralixError) {
+fn fail_card(data: &Data, vps_id: &str, title: &str, err: &AuralixError) -> ui::Card {
     let next = match err {
         AuralixError::NotFound(_) => {
             "The instance is missing in the runtime. Press **Reinstall** to recreate it, or **Back to panel**."
         }
         _ => "Retry, or press **Back to panel**.",
     };
-    let card = ui::Card::new()
+    ui::Card::new()
         .embed(|_e| {
             ui::card::base_embed(
                 title,
                 format!("**{err}**\n\n{next}"),
                 ui::tokens::ERROR,
                 "manage",
-                &ctx.data.config.brand,
+                &data.config.brand,
             )
         })
-        .components(vec![ui::components::manage_back_row(vps_id)]);
-    ctx.edit_message_with(card).await;
+        .components(vec![ui::components::manage_back_row(vps_id)])
+}
+
+/// Show a private failure card. When `deferred` is true the ephemeral
+/// interaction response was already deferred, so edit that response;
+/// otherwise send a fresh ephemeral card.
+async fn fail_notice(
+    ctx: &InteractionCtx,
+    vps_id: &str,
+    title: &str,
+    err: &AuralixError,
+    deferred: bool,
+) {
+    let card = fail_card(&ctx.data, vps_id, title, err);
+    if deferred {
+        ctx.edit_private(card).await;
+    } else {
+        ctx.respond_private(card).await;
+    }
 }
 
 /// VPS picker result: open the panel for the chosen instance.
@@ -368,7 +385,7 @@ pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
         return Ok(());
     }
     let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-    ctx.update_with(panel_card(&ctx.data, &actor, &live, missing))
+    ctx.respond_private(panel_card(&ctx.data, &actor, &live, missing))
         .await;
     Ok(())
 }
@@ -392,7 +409,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
     match action {
         "refresh" => {
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-            ctx.update_with(panel_card(&ctx.data, &actor, &live, missing))
+            ctx.respond_private(panel_card(&ctx.data, &actor, &live, missing))
                 .await;
         }
         "start" | "stop" | "restart" => {
@@ -405,15 +422,15 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 ),
                 _ => (vps::LifecycleAction::Restart, "manage-restart", "Restart"),
             };
-            ctx.defer().await;
+            ctx.defer_private().await;
             match vps::lifecycle(&ctx.data.db, &ctx.data.runtimes, &vps_row, lifecycle).await {
                 Ok(updated) => {
                     audit(ctx, label, &updated.name, "").await;
                     let (live, missing) = refreshed(&ctx.data, &updated).await;
-                    ctx.edit_message_with(panel_card(&ctx.data, &actor, &live, missing))
+                    ctx.edit_private(panel_card(&ctx.data, &actor, &live, missing))
                         .await;
                 }
-                Err(e) => fail_notice(ctx, &vps_row.id, &format!("{verb} failed"), &e).await,
+                Err(e) => fail_notice(ctx, &vps_row.id, &format!("{verb} failed"), &e, true).await,
             }
         }
         "reinstall" => {
@@ -435,13 +452,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     )
                 })
                 .components(ui::components::manage_reinstall_confirm_rows(&vps_row.id));
-            ctx.update_with(card).await;
+            ctx.respond_private(card).await;
         }
         "reinstallgo" => {
             let is_kvm = match ctx.data.runtimes.for_node(&vps_row.node) {
                 Ok(rt) => rt.info(&vps_row.name).await.map(|i| i.kvm).unwrap_or(false),
                 Err(e) => {
-                    fail_notice(ctx, &vps_row.id, "Reinstall failed", &e).await;
+                    fail_notice(ctx, &vps_row.id, "Reinstall failed", &e, false).await;
                     return Ok(());
                 }
             };
@@ -475,7 +492,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     ui::components::manage_os_select(&vps_row.id, &images),
                     ui::components::manage_back_row(&vps_row.id),
                 ]);
-            ctx.update_with(card).await;
+            ctx.respond_private(card).await;
         }
         "oselect" => {
             let Some(selected) = selected_string(ctx) else {
@@ -496,7 +513,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .await;
                 return Ok(());
             }
-            ctx.defer().await;
+            ctx.defer_private().await;
             match vps::reinstall(
                 &ctx.data.db,
                 &ctx.data.runtimes,
@@ -526,13 +543,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         "Reinstall complete",
                         &desc,
                     );
-                    ctx.edit_message_with(card).await;
+                    ctx.edit_private(card).await;
                 }
-                Err(e) => fail_notice(ctx, &vps_row.id, "Reinstall failed", &e).await,
+                Err(e) => fail_notice(ctx, &vps_row.id, "Reinstall failed", &e, true).await,
             }
         }
         "ssh" => {
-            ctx.defer().await;
+            ctx.defer_private().await;
             ensure_ssh(ctx, &vps_row).await;
             let password = match crate::access::password::ensure_password(
                 ctx.data.db.pool(),
@@ -544,7 +561,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             {
                 Ok(pw) => pw,
                 Err(e) => {
-                    fail_notice(ctx, &vps_row.id, "SSH failed", &e).await;
+                    fail_notice(ctx, &vps_row.id, "SSH failed", &e, true).await;
                     return Ok(());
                 }
             };
@@ -577,7 +594,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             vps_row.name
                         ),
                     );
-                    ctx.edit_message_with(card).await;
+                    ctx.edit_private(card).await;
                 }
                 Ok(Some(token)) => {
                     let desc = format!(
@@ -597,40 +614,31 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             )
                         })
                         .components(rows);
-                    ctx.edit_message_with(card).await;
+                    ctx.edit_private(card).await;
                 }
-                Err(e) => fail_notice(ctx, &vps_row.id, "SSH failed", &e).await,
+                Err(e) => fail_notice(ctx, &vps_row.id, "SSH failed", &e, true).await,
             }
         }
         "sshx" => {
-            ctx.defer().await;
-            let sshx_available = crate::process::binary_exists("sshx");
-            match crate::access::terminal::create_share(
-                ctx.data.db.pool(),
-                &vps_row.id,
-                ctx.user(),
-                1800,
-                sshx_available,
-            )
-            .await
-            {
-                Ok(share) => {
+            ctx.defer_private().await;
+            match crate::access::sshx::start_session(&vps_row).await {
+                Ok(url) => {
                     audit(
                         ctx,
                         "manage-sshx",
                         &vps_row.name,
-                        &format!("kind={}", share.kind),
+                        "sshx.io session link created",
                     )
                     .await;
                     let body = format!(
-                        "**{}** shareable terminal ({}) \u{2014} valid 30 minutes.\n\nToken: `{}`\nLink: `/terminal?token={}`\n\nThe terminal endpoint lives on the host health port; an admin can expose it if needed.",
-                        vps_row.name, share.kind, share.token, share.token
+                        "SSHX web terminal for **{}** (valid up to 30 minutes):\n\n{}\n\nAnyone with this link can open a web terminal in the VPS guest. Keep the link private.",
+                        vps_row.name, url
                     );
                     let dm = dm::dm_or_park(
                         &ctx.serenity.http,
                         &ctx.data,
                         ctx.user(),
-                        "SSHX terminal",
+                        "SSHX web terminal",
                         &body,
                     )
                     .await;
@@ -641,18 +649,18 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 &actor,
                                 &vps_row,
                                 ui::tokens::SUCCESS,
-                                "SSHX session created",
+                                "SSHX session started",
                                 &format!(
-                                    "A **{}** terminal session for **{}** was sent to your DMs (valid 30 minutes).",
-                                    share.kind, vps_row.name
+                                    "A live **sshx.io** web terminal for **{}** was sent to your DMs. The session stays available for up to 30 minutes.",
+                                    vps_row.name
                                 ),
                             );
-                            ctx.edit_message_with(card).await;
+                            ctx.edit_private(card).await;
                         }
                         Ok(Some(token)) => {
                             let desc = format!(
-                                "I could not DM you the **{}** session for **{}**, so I did not post the token here.\n\nEnable **Direct messages from server members**, then press **Retry DM**.",
-                                share.kind, vps_row.name
+                                "I created an **sshx.io** terminal session for **{}** but could not DM you the link, so I did not post it here.\n\nEnable **Direct messages from server members**, then press **Retry DM**.",
+                                vps_row.name
                             );
                             let mut rows =
                                 ui::components::manage_action_rows(&vps_row.id, is_admin);
@@ -660,7 +668,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             let card = ui::Card::new()
                                 .embed(|_e| {
                                     ui::card::base_embed(
-                                        "Could not DM SSHX session",
+                                        "Could not DM SSHX link",
                                         &desc,
                                         ui::tokens::WARNING,
                                         "manage",
@@ -668,14 +676,14 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                     )
                                 })
                                 .components(rows);
-                            ctx.edit_message_with(card).await;
+                            ctx.edit_private(card).await;
                         }
                         Err(e) => {
-                            fail_notice(ctx, &vps_row.id, "SSHX failed", &e).await;
+                            fail_notice(ctx, &vps_row.id, "SSHX failed", &e, true).await;
                         }
                     }
                 }
-                Err(e) => fail_notice(ctx, &vps_row.id, "SSHX failed", &e).await,
+                Err(e) => fail_notice(ctx, &vps_row.id, "SSHX failed", &e, true).await,
             }
         }
         "pinggy" => {
@@ -696,7 +704,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     "Pinggy tunnel unavailable",
                     &desc,
                 );
-                ctx.update_with(card).await;
+                ctx.respond_private(card).await;
                 return Ok(());
             }
             let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &vps_row.id)
@@ -723,7 +731,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     "Pinggy tunnel",
                     &desc,
                 );
-                ctx.update_with(card).await;
+                ctx.respond_private(card).await;
                 return Ok(());
             }
             let card = ui::Card::new()
@@ -743,7 +751,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     ui::components::manage_pinggy_select(&vps_row.id, &options),
                     ui::components::manage_back_row(&vps_row.id),
                 ]);
-            ctx.update_with(card).await;
+            ctx.respond_private(card).await;
         }
         "pinggypick" => {
             let Some(raw) = selected_string(ctx) else {
@@ -773,11 +781,11 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 ctx.refuse("Pinggy is disabled in config.").await;
                 return Ok(());
             }
-            ctx.defer().await;
+            ctx.defer_private().await;
             let rt = match ctx.data.runtimes.for_node(&vps_row.node) {
                 Ok(rt) => rt,
                 Err(e) => {
-                    fail_notice(ctx, &vps_row.id, "Pinggy failed", &e).await;
+                    fail_notice(ctx, &vps_row.id, "Pinggy failed", &e, true).await;
                     return Ok(());
                 }
             };
@@ -794,7 +802,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     "Pinggy tunnel",
                     "The instance is not reachable. Start it first, then press **Pinggy** again.",
                 );
-                ctx.edit_message_with(card).await;
+                ctx.edit_private(card).await;
                 return Ok(());
             }
             let _args = crate::network::pinggy::tunnel_args("pinggy", port, "");
@@ -817,7 +825,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 "Pinggy tunnel requested",
                 &desc,
             );
-            ctx.edit_message_with(card).await;
+            ctx.edit_private(card).await;
         }
         "status" => {
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
@@ -862,7 +870,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 &format!("VPS status \u{2022} {}", live.name),
                 &desc,
             );
-            ctx.update_with(card).await;
+            ctx.respond_private(card).await;
         }
         "health" => {
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
@@ -895,7 +903,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 &format!("Health \u{2022} {}", live.name),
                 &desc,
             );
-            ctx.update_with(card).await;
+            ctx.respond_private(card).await;
         }
         "delete" => {
             if !is_admin {
@@ -918,7 +926,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     )
                 })
                 .components(ui::components::manage_delete_confirm_rows(&vps_row.id));
-            ctx.update_with(card).await;
+            ctx.respond_private(card).await;
         }
         "deletego" => {
             if !is_admin {
@@ -926,7 +934,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .await;
                 return Ok(());
             }
-            ctx.defer().await;
+            ctx.defer_private().await;
             match vps::delete(&ctx.data.db, &ctx.data.runtimes, &vps_row).await {
                 Ok(()) => {
                     audit(
@@ -949,9 +957,9 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             &ctx.data.config.brand,
                         )
                     });
-                    ctx.edit_message_with(card).await;
+                    ctx.edit_private(card).await;
                 }
-                Err(e) => fail_notice(ctx, &vps_row.id, "Delete failed", &e).await,
+                Err(e) => fail_notice(ctx, &vps_row.id, "Delete failed", &e, true).await,
             }
         }
         _ => {

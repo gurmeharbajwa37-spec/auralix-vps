@@ -61,6 +61,94 @@ impl InteractionCtx {
             .await;
     }
 
+    /// Send an ephemeral card visible only to the pressing user.
+    pub async fn private_reply(&self, card: ui::Card) {
+        let mut builder = serenity::CreateInteractionResponseMessage::new().ephemeral(true);
+        if let Some(c) = &card.content {
+            builder = builder.content(c.clone());
+        }
+        if let Some(e) = card.embed.clone() {
+            builder = builder.embed(e);
+        }
+        if !card.components.is_empty() {
+            builder = builder.components(card.components.clone());
+        }
+        let _ = self
+            .interaction
+            .create_response(
+                &self.serenity.http,
+                serenity::CreateInteractionResponse::Message(builder),
+            )
+            .await;
+    }
+
+    /// Whether the card being interacted with is itself an ephemeral message.
+    pub fn source_is_ephemeral(&self) -> bool {
+        self.interaction
+            .message
+            .flags
+            .is_some_and(|flags| flags.contains(serenity::MessageFlags::EPHEMERAL))
+    }
+
+    /// Update an existing ephemeral card in place, or send a new ephemeral
+    /// card when the source message is public. Used for private management
+    /// navigation so the public channel message is never rewritten.
+    pub async fn respond_private(&self, card: ui::Card) {
+        if self.source_is_ephemeral() {
+            self.update_with(card).await;
+        } else {
+            self.private_reply(card).await;
+        }
+    }
+
+    /// Defer with an ephemeral "thinking" state, then answer via
+    /// [`Self::followup_private`].
+    pub async fn defer_private(&self) {
+        let builder = serenity::CreateInteractionResponse::Defer(
+            serenity::CreateInteractionResponseMessage::new().ephemeral(true),
+        );
+        let _ = self
+            .interaction
+            .create_response(&self.serenity.http, builder)
+            .await;
+    }
+
+    /// Send an ephemeral followup card after [`Self::defer_private`].
+    pub async fn followup_private(&self, card: ui::Card) {
+        let mut builder = serenity::CreateInteractionResponseFollowup::new().ephemeral(true);
+        if let Some(c) = &card.content {
+            builder = builder.content(c.clone());
+        }
+        if let Some(e) = card.embed.clone() {
+            builder = builder.embed(e);
+        }
+        if !card.components.is_empty() {
+            builder = builder.components(card.components.clone());
+        }
+        let _ = self
+            .interaction
+            .create_followup(&self.serenity.http, builder)
+            .await;
+    }
+
+    /// Replace an ephemeral interaction response (after [`Self::defer_private`]).
+    pub async fn edit_private(&self, card: ui::Card) {
+        let mut edit = serenity::EditInteractionResponse::new();
+        if let Some(c) = &card.content {
+            edit = edit.content(c.clone());
+        }
+        if let Some(e) = card.embed.clone() {
+            edit = edit.embed(e);
+        }
+        if !card.components.is_empty() {
+            edit = edit.components(card.components.clone());
+        }
+        let _ = self
+            .interaction
+            .edit_response(&self.serenity.http, edit)
+            .await;
+    }
+
     /// Send a short ephemeral-style refusal in-channel.
     pub async fn refuse(&self, reason: &str) {
         let msg = serenity::CreateInteractionResponseMessage::new()
@@ -148,8 +236,12 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
         "create" => create_action(&ctx, &parts).await,
         "manage" => {
             let action = parts.get(2).copied().unwrap_or_default();
-            let vps_ref = parts.get(3).copied().unwrap_or_default();
-            crate::commands::manage::handle_action(&ctx, action, vps_ref).await
+            if action == "pick" {
+                crate::commands::manage::handle_pick(&ctx).await
+            } else {
+                let vps_ref = parts.get(3).copied().unwrap_or_default();
+                crate::commands::manage::handle_action(&ctx, action, vps_ref).await
+            }
         }
         _ => {
             ctx.refuse("That button has expired.").await;
@@ -199,10 +291,10 @@ async fn pagination(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
 async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
     let action = parts.get(2).copied().unwrap_or_default();
     let vps_name = parts.get(3).copied().unwrap_or_default();
-    ctx.defer().await;
+    ctx.defer_private().await;
 
     let Some(vps) = crate::vps::repo::get(ctx.data.db.pool(), vps_name).await? else {
-        ctx.edit_message_with(ui::error(
+        ctx.edit_private(ui::error(
             "vps",
             &ctx.data.config.brand,
             &format!("VPS '{vps_name}' no longer exists"),
@@ -228,10 +320,10 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
                     &ctx.data.config.brand,
                     chrono::Utc::now().timestamp(),
                 );
-                ctx.edit_message_with(card).await;
+                ctx.edit_private(card).await;
             }
             Err(e) => {
-                ctx.edit_message_with(ui::error(
+                ctx.edit_private(ui::error(
                     "vps",
                     &ctx.data.config.brand,
                     &e.to_string(),
@@ -247,7 +339,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
     match action {
         "manage" => {
             let card = crate::commands::manage::open_card(&ctx.data, ctx.user(), &vps).await;
-            ctx.edit_message_with(card).await;
+            ctx.edit_private(card).await;
         }
         "snapshot" => match crate::vps::snapshot_create(
             &ctx.data.db,
@@ -268,10 +360,10 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
                     ),
                 )
                 .components(vec![ui::components::vps_action_row(&vps.id)]);
-                ctx.edit_message_with(card).await;
+                ctx.edit_private(card).await;
             }
             Err(e) => {
-                ctx.edit_message_with(ui::error(
+                ctx.edit_private(ui::error(
                     "vps",
                     &ctx.data.config.brand,
                     &e.to_string(),

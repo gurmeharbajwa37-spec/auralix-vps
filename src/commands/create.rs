@@ -172,7 +172,22 @@ pub async fn create(
         return Ok(());
     }
 
-    let flow = CreateFlow::new(author, gid, target, memory_mb, cpu, disk_gb)?;
+    // Name follows the target owner's Discord username, with numbered
+    // suffixes when that name is already taken.
+    let username = target_username(ctx.serenity_context(), target).await;
+    let base_name = crate::vps::createflow::name_for_username(&username);
+    let mut vps_name = base_name.clone();
+    let mut counter = 2u32;
+    while repo::name_taken(data.db.pool(), &vps_name).await? {
+        vps_name = crate::vps::createflow::numbered_name(&base_name, counter);
+        counter = counter.saturating_add(1);
+        if counter > 1000 {
+            vps_name = crate::vps::createflow::new_name()?;
+            break;
+        }
+    }
+    let flow =
+        CreateFlow::new(author, gid, target, memory_mb, cpu, disk_gb)?.with_name(&vps_name)?;
     flow.validate_resources(
         data.config.max_cpu,
         data.config.max_memory_mb,
@@ -184,6 +199,18 @@ pub async fn create(
     let card = node_card(data, &flow, &token);
     send_card(ctx, card).await?;
     Ok(())
+}
+
+/// Resolve a Discord user's username for VPS naming (cache first, then API).
+async fn target_username(serenity: &serenity::Context, user_id: u64) -> String {
+    let uid = serenity::UserId::new(user_id);
+    if let Some(user) = serenity.cache.user(uid) {
+        return user.name.clone();
+    }
+    match serenity.http.get_user(uid).await {
+        Ok(user) => user.name,
+        Err(_) => format!("user{}", user_id % 10_000),
+    }
 }
 
 /// Step 1: the user picked a node.

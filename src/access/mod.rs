@@ -2,6 +2,7 @@
 
 pub mod password;
 pub mod ssh;
+pub mod sshx;
 pub mod terminal;
 
 use sqlx::SqlitePool;

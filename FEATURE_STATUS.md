@@ -1,15 +1,15 @@
 # Feature Status
 
 Status key: **done** (implemented + tested), **partial** (works with noted limits),
-**not done**. 177 tests pass (`cargo test`), `cargo clippy -D warnings` clean.
+**not done**. 180 tests pass (`cargo test`), `cargo clippy -D warnings` clean.
 
 ## Lifecycle
 
 | Feature | Status | Notes |
 |---|---|---|
-| create (alias: deploy) | done | guided flow: resources → node select → container/VM → OS select → background deploy; quota gates, persisted job, DM delivery |
+| create (alias: deploy) | done | guided flow: resources → node select → container/VM → OS select → background deploy; new VPS names follow the target owner's Discord username (numbered on collisions); quota gates, persisted job, DM delivery |
 | deploy-status | done | reads the persistent job queue |
-| manage | done | unified button panel (start/stop/restart/reinstall with confirm → OS picker, SSH/SSHX/Pinggy/status/health); owner-only, admins may target another user and get a confirm-gated Delete button; no address/IP shown on cards |
+| manage | done | unified button panel (start/stop/restart/reinstall with confirm → OS picker, SSH/SSHX/Pinggy/status/health); button responses are private/ephemeral to the pressing user; owner-only, admins may target another user and get a confirm-gated Delete button; no address/IP shown on cards |
 | delete-vps | done | confirm button, runtime delete + soft delete, audit |
 | start / stop / restart-vps | done | lifecycle with DB sync + button actions on cards |
 | stop-vps-all | done | owner-only, typed `confirm` or button |
@@ -35,7 +35,7 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 | password view / password-rotate | done | CSPRNG, DM-only, redacted in logs |
 | ssh-add-key / ssh-keys / ssh-remove-key | done | key deleted from channel after parsing |
 | terminal (web terminal) | done | token-based link, 30 min TTL, DM-delivered |
-| shareable terminal session | partial | `sshx`-backed when binary exists; otherwise token link |
+| shareable terminal session | done | real `sshx.io` link via host `sshx` CLI on Linux guests (link DM-only, 30 min TTL); token link fallback when binary is absent |
 | share-user / share-ruser / whitelist | done | whitelist table drives shared management |
 | pinggy / reconnect-pinggy | partial | command + status wired; public URL capture needs a long-running tunnel supervisor on the host |
 | tunnel-status | done | binary presence + enablement per tunnel type |

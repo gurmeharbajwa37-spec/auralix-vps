@@ -37,6 +37,16 @@ pub async fn insert(pool: &SqlitePool, v: &Vps) -> Result<()> {
     Ok(())
 }
 
+/// Whether a name is already used by any VPS row, including soft-deleted
+/// rows (the name column has a UNIQUE constraint).
+pub async fn name_taken(pool: &SqlitePool, name: &str) -> Result<bool> {
+    let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM vps WHERE name = ? LIMIT 1")
+        .bind(name)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Fetch a VPS by name or id.
 pub async fn get(pool: &SqlitePool, name_or_id: &str) -> Result<Option<Vps>> {
     let v = sqlx::query_as::<_, Vps>(

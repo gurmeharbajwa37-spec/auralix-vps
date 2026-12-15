@@ -227,12 +227,15 @@ fn clip(text: &str, max_chars: usize) -> String {
 }
 
 /// Live metrics + whether the runtime reports the instance as missing.
+/// The info lookup and the metrics probe run concurrently — sequentially
+/// they were the bulk of `&manage`'s response latency.
 async fn refreshed(data: &Data, v: &Vps) -> (Vps, bool) {
     let Ok(rt) = data.runtimes.for_node(&v.node) else {
         return (v.clone(), false);
     };
-    let missing = matches!(rt.info(&v.name).await, Err(AuralixError::NotFound(_)));
-    let live = match rt.metrics(&v.name).await {
+    let (info, metrics) = tokio::join!(rt.info(&v.name), rt.metrics(&v.name));
+    let missing = matches!(info, Err(AuralixError::NotFound(_)));
+    let live = match metrics {
         Ok(m) => vps::with_metrics(v, m),
         Err(_) => v.clone(),
     };

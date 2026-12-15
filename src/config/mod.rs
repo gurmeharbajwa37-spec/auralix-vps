@@ -94,6 +94,9 @@ pub struct Config {
     pub health_bind: String,
     /// Tunnel helpers.
     pub pinggy_enabled: bool,
+    /// Optional SOCKS5 `host:port` (e.g. a local Tor proxy `127.0.0.1:9050`)
+    /// used to reach the Pinggy edge when direct egress to it is blocked.
+    pub pinggy_proxy: Option<String>,
     pub cloudflared_enabled: bool,
     /// Delete command messages containing secrets.
     pub delete_secret_messages: bool,
@@ -171,6 +174,10 @@ impl Config {
             health_enabled: env_bool("AURALIX_HEALTH_ENABLED", false),
             health_bind,
             pinggy_enabled: env_bool("AURALIX_PINGGY_ENABLED", true),
+            pinggy_proxy: std::env::var("AURALIX_PINGGY_PROXY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             cloudflared_enabled: env_bool("AURALIX_CLOUDFLARED_ENABLED", true),
             delete_secret_messages: env_bool("AURALIX_DELETE_SECRET_MESSAGES", true),
             brand: env_str("AURALIX_BRAND", "Auralix VPS"),
@@ -190,6 +197,20 @@ impl Config {
             return Err(AuralixError::Config(
                 "AURALIX_GLOBAL_SLOT_CAP must be >= 1".into(),
             ));
+        }
+        if let Some(proxy) = &self.pinggy_proxy {
+            let valid = proxy.split_once(':').is_some_and(|(host, port)| {
+                !host.is_empty()
+                    && host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+                    && port.parse::<u16>().is_ok_and(|p| p > 0)
+            });
+            if !valid {
+                return Err(AuralixError::Config(
+                    "AURALIX_PINGGY_PROXY must be a SOCKS5 host:port like 127.0.0.1:9050".into(),
+                ));
+            }
         }
         if self.default_cpu == 0 || self.default_memory_mb == 0 || self.default_disk_gb == 0 {
             return Err(AuralixError::Config(

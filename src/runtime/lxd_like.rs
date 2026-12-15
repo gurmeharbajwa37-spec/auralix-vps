@@ -73,27 +73,19 @@ impl LxdLikeRuntime {
         parse_lxc_list_json(&out)
     }
 
-    async fn sample_guest_counters(&self, name: &str) -> Result<GuestCounters> {
-        let stat1 =
-            procparse::parse_proc_stat(&self.exec(name, &["cat", "/proc/stat"]).await?.stdout)?;
-        let net1 = self.read_net(name).await?;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let stat2 =
-            procparse::parse_proc_stat(&self.exec(name, &["cat", "/proc/stat"]).await?.stdout)?;
-        let net2 = self.read_net(name).await?;
-        Ok(GuestCounters {
-            cpu_pct: procparse::cpu_pct(stat1, stat2),
-            net_in_kbps: rate_kbps(net1.0, net2.0),
-            net_out_kbps: rate_kbps(net1.1, net2.1),
-        })
-    }
-
-    async fn read_net(&self, name: &str) -> Result<(u64, u64)> {
-        let out = self.exec(name, &["cat", "/proc/net/dev"]).await?.stdout;
-        let ifaces = procparse::parse_net_dev(&out);
-        let rx = ifaces.iter().map(|i| i.1).sum();
-        let tx = ifaces.iter().map(|i| i.2).sum();
-        Ok((rx, tx))
+    /// Guest argv for the metrics exec. Built from the `procparse` marker
+    /// constants so the script and its parser can never drift apart.
+    fn metrics_script() -> String {
+        format!(
+            "echo {s1}\ncat /proc/stat\necho {n1}\ncat /proc/net/dev\necho {mem}\ncat /proc/meminfo\necho {df}\ndf -P /\necho {up}\ncat /proc/uptime\nsleep 0.25 2>/dev/null || sleep 1\necho {s2}\ncat /proc/stat\necho {n2}\ncat /proc/net/dev\n",
+            s1 = procparse::MARKER_STAT1,
+            n1 = procparse::MARKER_NET1,
+            mem = procparse::MARKER_MEM,
+            df = procparse::MARKER_DF,
+            up = procparse::MARKER_UP,
+            s2 = procparse::MARKER_STAT2,
+            n2 = procparse::MARKER_NET2,
+        )
     }
 
     /// Allocated CPU count from the instance's `limits.cpu` config.
@@ -184,11 +176,11 @@ impl LxdLikeRuntime {
     }
 }
 
-struct GuestCounters {
-    cpu_pct: f64,
-    net_in_kbps: f64,
-    net_out_kbps: f64,
-}
+/// Hard timeout for a single metrics exec. The runtime-wide timeout
+/// (300s in production, sized for cold image launches) must never apply
+/// to a read-only stats probe: a wedged guest would otherwise block the
+/// manage panel for minutes. 20s is generous for one `sh -c` bundle.
+const METRICS_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn rate_kbps(before: u64, after: u64) -> f64 {
     let delta = after.saturating_sub(before);
@@ -449,7 +441,9 @@ impl VmRuntime for LxdLikeRuntime {
             "proxy",
             &format!("listen={protocol}:0.0.0.0:{host_port}"),
             &format!("connect={protocol}:127.0.0.1:{guest_port}"),
-            &format!("proto={protocol}"),
+            // NOTE: no `proto=` option — neither Incus nor LXD proxy
+            // devices accept it (`Invalid device option "proto"`), which
+            // made every forward/tunnel allocation fail on Incus 6.
         ])
         .await?;
         Ok(PortMap {
@@ -473,20 +467,25 @@ impl VmRuntime for LxdLikeRuntime {
     }
 
     async fn metrics(&self, name: &str) -> Result<VmMetrics> {
-        let counters = self.sample_guest_counters(name).await?;
-        let meminfo =
-            procparse::parse_meminfo(&self.exec(name, &["cat", "/proc/meminfo"]).await?.stdout)?;
-        let df = procparse::parse_df(&self.exec(name, &["df", "-P", "/"]).await?.stdout)?;
-        let uptime =
-            procparse::parse_uptime(&self.exec(name, &["cat", "/proc/uptime"]).await?.stdout)
-                .unwrap_or(0);
+        // ONE guest exec collects everything (two /proc/stat samples are
+        // taken inside the guest around a short pause). This replaces the
+        // previous seven sequential host-side execs — the main source of
+        // "the bot is slow to answer &manage" latency under host load.
+        let script = Self::metrics_script();
+        let args: Vec<&str> = vec!["exec", name, "--", "sh", "-c", &script];
+        let out = process::run(&self.bin, &args, METRICS_TIMEOUT).await?;
+        if !out.ok() {
+            let detail = self.redactor.scrub(&out.tail(300));
+            return Err(AuralixError::Process(self.bin.clone(), detail));
+        }
+        let b = procparse::parse_metrics_bundle(&out.stdout)?;
         Ok(VmMetrics {
-            cpu_pct: counters.cpu_pct,
-            mem_pct: meminfo.used_pct(),
-            disk_pct: df.used_pct(),
-            net_in_kbps: counters.net_in_kbps,
-            net_out_kbps: counters.net_out_kbps,
-            uptime_s: uptime,
+            cpu_pct: procparse::cpu_pct(b.stat1, b.stat2),
+            mem_pct: b.meminfo.used_pct(),
+            disk_pct: b.disk.used_pct(),
+            net_in_kbps: rate_kbps(b.net1.0, b.net2.0),
+            net_out_kbps: rate_kbps(b.net1.1, b.net2.1),
+            uptime_s: b.uptime_s,
         })
     }
 
@@ -835,6 +834,26 @@ mod tests {
     #[test]
     fn empty_yaml_is_empty() {
         assert!(parse_proxy_devices("devices: {}\n").is_empty());
+    }
+
+    #[test]
+    fn metrics_script_uses_bundle_markers_and_one_exec() {
+        let script = LxdLikeRuntime::metrics_script();
+        for marker in [
+            procparse::MARKER_STAT1,
+            procparse::MARKER_NET1,
+            procparse::MARKER_MEM,
+            procparse::MARKER_DF,
+            procparse::MARKER_UP,
+            procparse::MARKER_STAT2,
+            procparse::MARKER_NET2,
+        ] {
+            assert!(script.contains(marker), "script missing {marker}");
+        }
+        assert!(script.contains("cat /proc/stat"));
+        assert!(script.contains("sleep 0.25"));
+        // Metrics probes must stay fast-failing, never the 300s launch timeout.
+        assert_eq!(METRICS_TIMEOUT, Duration::from_secs(20));
     }
 
     #[test]

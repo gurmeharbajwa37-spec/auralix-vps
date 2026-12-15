@@ -137,25 +137,36 @@ const PINGGY: Provider = Provider {
     name: "Pinggy",
     destination: "tcp@free.pinggy.io",
     server_port: Some(443),
-    timeout_secs: 25,
+    // Direct connections answer (or hang) fast; 12s is ample on a healthy
+    // network and fails quickly when the edge is unreachable.
+    timeout_secs: 12,
 };
+
+/// Tunnel timeout when a SOCKS5 proxy (e.g. Tor) carries the connection:
+/// circuit building makes the handshake much slower.
+const PROXY_TIMEOUT_SECS: u64 = 35;
 
 const SERVEO: Provider = Provider {
     name: "Serveo",
     destination: "serveo.net",
     server_port: None,
-    timeout_secs: 20,
+    timeout_secs: 15,
 };
 
 /// Build the `ssh` argument vector for a tunnel to `local_port` on this
-/// host. No shell strings are used.
-pub fn ssh_args(provider_name: &str, local_port: u16) -> Vec<String> {
+/// host. No shell strings are used. When `proxy` is `Some("host:port")`
+/// (SOCKS5, e.g. local Tor), the Pinggy connection is routed through it via
+/// `nc -X 5` — used when this host's direct egress to Pinggy's edge is
+/// blocked. `-4` + `ConnectionAttempts=1` keep unreachable edges failing
+/// fast instead of hanging through address retries.
+pub fn ssh_args(provider_name: &str, local_port: u16, proxy: Option<&str>) -> Vec<String> {
     let (destination, server_port) = match provider_name {
         "Serveo" => (SERVEO.destination, SERVEO.server_port),
         _ => (PINGGY.destination, PINGGY.server_port),
     };
     let mut args: Vec<String> = vec![
         "-T".into(),
+        "-4".into(),
         "-o".into(),
         "StrictHostKeyChecking=no".into(),
         "-o".into(),
@@ -173,10 +184,18 @@ pub fn ssh_args(provider_name: &str, local_port: u16) -> Vec<String> {
         "-o".into(),
         "ConnectTimeout=15".into(),
         "-o".into(),
+        "ConnectionAttempts=1".into(),
+        "-o".into(),
         "PreferredAuthentications=keyboard-interactive,password".into(),
         "-o".into(),
         "PubkeyAuthentication=no".into(),
     ];
+    if provider_name != "Serveo" {
+        if let Some(proxy) = proxy {
+            args.push("-o".into());
+            args.push(format!("ProxyCommand=nc -X 5 -x {proxy} %h %p"));
+        }
+    }
     if let Some(port) = server_port {
         args.push("-p".into());
         args.push(port.to_string());
@@ -217,7 +236,8 @@ fn parse_endpoint(text: &str, provider: &str) -> Option<Endpoint> {
                     || host.ends_with("serveousercontent.com")
                     || host == "serveo.net"
             }
-            _ => host.contains("pinggy.link"),
+            // Direct: `<id>.a.pinggy.link`. Via Tor exit: `<id>-<exit-ip>.run.pinggy-free.link`.
+            _ => host.ends_with("pinggy.link") || host.ends_with("pinggy-free.link"),
         };
         if accepted {
             return Some(Endpoint {
@@ -292,11 +312,16 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// `key` identifies the tunnel (usually the VPS id) so an existing tunnel
 /// for the same VPS is replaced. Providers are tried in order: Pinggy, then
 /// Serveo. The returned endpoint must only go to the owner (DM).
-pub async fn start_tunnel(key: &str, local_port: u16, guest_port: u16) -> Result<Endpoint> {
+pub async fn start_tunnel(
+    key: &str,
+    local_port: u16,
+    guest_port: u16,
+    proxy: Option<&str>,
+) -> Result<Endpoint> {
     stop_tunnel(key).await;
     let mut last_error = String::new();
     for provider in [&PINGGY, &SERVEO] {
-        match start_with(provider, key, local_port, guest_port).await {
+        match start_with(provider, key, local_port, guest_port, proxy).await {
             Ok(endpoint) => return Ok(endpoint),
             Err(e) => last_error = e.to_string(),
         }
@@ -311,10 +336,11 @@ async fn start_with(
     key: &str,
     local_port: u16,
     guest_port: u16,
+    proxy: Option<&str>,
 ) -> Result<Endpoint> {
     let mut command = tokio::process::Command::new("ssh");
     command
-        .args(ssh_args(provider.name, local_port))
+        .args(ssh_args(provider.name, local_port, proxy))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -339,7 +365,12 @@ async fn start_with(
     spawn_reader(stderr, tx);
 
     let child = std::sync::Arc::new(tokio::sync::Mutex::new(child));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(provider.timeout_secs);
+    let timeout_secs = if proxy.is_some() && provider.name == PINGGY.name {
+        PROXY_TIMEOUT_SECS
+    } else {
+        provider.timeout_secs
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut buffer = String::new();
     let mut found: Option<Endpoint> = None;
     loop {
@@ -413,7 +444,7 @@ async fn start_with(
             Err(AuralixError::runtime(if tail.is_empty() {
                 format!(
                     "{} did not return a public address within {}s (edge unreachable from this host?)",
-                    provider.name, provider.timeout_secs
+                    provider.name, timeout_secs
                 )
             } else {
                 format!("{}: {tail}", provider.name)
@@ -456,7 +487,7 @@ mod tests {
 
     #[test]
     fn pinggy_args_target_free_tcp_endpoint() {
-        let args = ssh_args("Pinggy", 22022);
+        let args = ssh_args("Pinggy", 22022, None);
         assert!(args.contains(&"-T".to_string()));
         assert!(args.contains(&"0:127.0.0.1:22022".to_string()));
         assert!(args.contains(&"tcp@free.pinggy.io".to_string()));
@@ -467,9 +498,33 @@ mod tests {
 
     #[test]
     fn serveo_args_have_no_server_port() {
-        let args = ssh_args("Serveo", 22022);
+        let args = ssh_args("Serveo", 22022, None);
         assert_eq!(args.last().map(String::as_str), Some("serveo.net"));
         assert!(!args.iter().any(|a| a == "-p"));
+    }
+
+    #[test]
+    fn pinggy_args_route_through_socks5_proxy_when_configured() {
+        let args = ssh_args("Pinggy", 22022, Some("127.0.0.1:9050"));
+        assert!(args
+            .iter()
+            .any(|a| a == "ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p"));
+        assert!(args.iter().any(|a| a == "ConnectionAttempts=1"));
+        // Serveo never gets the proxy (its edge is reachable directly).
+        let args = ssh_args("Serveo", 22022, Some("127.0.0.1:9050"));
+        assert!(!args.iter().any(|a| a.starts_with("ProxyCommand=")));
+        // No proxy configured: no ProxyCommand at all.
+        let args = ssh_args("Pinggy", 22022, None);
+        assert!(!args.iter().any(|a| a.starts_with("ProxyCommand=")));
+    }
+
+    #[test]
+    fn parses_tor_exit_pinggy_free_link_lines() {
+        // Via a Tor exit the endpoint host is `<id>-<exit-ip>.run.pinggy-free.link`.
+        let text = "tcp://shjrb-185-220-101-108.run.pinggy-free.link:32781\n";
+        let ep = parse_pinggy_endpoint(text).expect("pinggy-free endpoint");
+        assert_eq!(ep.host, "shjrb-185-220-101-108.run.pinggy-free.link");
+        assert_eq!(ep.port, 32781);
     }
 
     #[test]

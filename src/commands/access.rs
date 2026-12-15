@@ -132,7 +132,13 @@ pub(crate) async fn open_tunnel(
         guest_port,
     )
     .await?;
-    let endpoint = crate::network::pinggy::start_tunnel(&row.id, map.host_port, guest_port).await?;
+    let endpoint = crate::network::pinggy::start_tunnel(
+        &row.id,
+        map.host_port,
+        guest_port,
+        data.config.pinggy_proxy.as_deref(),
+    )
+    .await?;
     let password = if guest_port == 22 {
         let pw = password::ensure_password(data.db.pool(), &data.redactor, &row.id, "root").await?;
         // Keep the guest password in sync with the stored one so the DM'd

@@ -151,6 +151,87 @@ pub fn parse_net_dev(text: &str) -> Vec<(String, u64, u64)> {
     out
 }
 
+/// Section markers emitted by the single-exec metrics script in
+/// `lxd_like` (see `METRICS_SCRIPT`). Keeping the markers here makes the
+/// bundle format a pure, testable contract.
+pub const MARKER_STAT1: &str = "__AUR_STAT1__";
+pub const MARKER_NET1: &str = "__AUR_NET1__";
+pub const MARKER_MEM: &str = "__AUR_MEM__";
+pub const MARKER_DF: &str = "__AUR_DF__";
+pub const MARKER_UP: &str = "__AUR_UP__";
+pub const MARKER_STAT2: &str = "__AUR_STAT2__";
+pub const MARKER_NET2: &str = "__AUR_NET2__";
+
+/// One fully-parsed metrics bundle from a single guest exec.
+#[derive(Debug, Clone, Copy)]
+pub struct MetricsBundle {
+    /// First CPU sample.
+    pub stat1: CpuSample,
+    /// Second CPU sample (after the in-guest sampling pause).
+    pub stat2: CpuSample,
+    /// Memory info.
+    pub meminfo: MemInfo,
+    /// Root disk info.
+    pub disk: DiskInfo,
+    /// Uptime seconds (0 when unparsable).
+    pub uptime_s: i64,
+    /// Network counters (rx, tx bytes, loopback excluded) — first sample.
+    pub net1: (u64, u64),
+    /// Network counters — second sample.
+    pub net2: (u64, u64),
+}
+
+/// Extract the text between `start` marker line and the next marker line
+/// (or end of text when `end` is `None`).
+fn section<'a>(text: &'a str, start: &str, end: Option<&str>) -> Option<&'a str> {
+    let start_at = text.find(start)? + start.len();
+    let rest = &text[start_at..];
+    let body = match end {
+        Some(end) => {
+            let end_at = rest.find(end)?;
+            &rest[..end_at]
+        }
+        None => rest,
+    };
+    Some(body.trim())
+}
+
+fn net_sums(text: &str) -> (u64, u64) {
+    let ifaces = parse_net_dev(text);
+    (
+        ifaces.iter().map(|i| i.1).sum(),
+        ifaces.iter().map(|i| i.2).sum(),
+    )
+}
+
+/// Parse a whole single-exec metrics bundle. Missing sections are errors
+/// for stat/mem/df (callers fall back to stored values); uptime/network
+/// degrade to zero.
+pub fn parse_metrics_bundle(text: &str) -> Result<MetricsBundle> {
+    let stat1_text = section(text, MARKER_STAT1, Some(MARKER_NET1))
+        .ok_or_else(|| AuralixError::runtime("metrics bundle missing STAT1 section"))?;
+    let net1_text = section(text, MARKER_NET1, Some(MARKER_MEM))
+        .ok_or_else(|| AuralixError::runtime("metrics bundle missing NET1 section"))?;
+    let mem_text = section(text, MARKER_MEM, Some(MARKER_DF))
+        .ok_or_else(|| AuralixError::runtime("metrics bundle missing MEM section"))?;
+    let df_text = section(text, MARKER_DF, Some(MARKER_UP))
+        .ok_or_else(|| AuralixError::runtime("metrics bundle missing DF section"))?;
+    let stat2_text = section(text, MARKER_STAT2, Some(MARKER_NET2))
+        .ok_or_else(|| AuralixError::runtime("metrics bundle missing STAT2 section"))?;
+    let net2_text = section(text, MARKER_NET2, None).unwrap_or("");
+    // Uptime sits between MARKER_UP and MARKER_STAT2; tolerate its absence.
+    let up_text = section(text, MARKER_UP, Some(MARKER_STAT2)).unwrap_or("");
+    Ok(MetricsBundle {
+        stat1: parse_proc_stat(stat1_text)?,
+        stat2: parse_proc_stat(stat2_text)?,
+        meminfo: parse_meminfo(mem_text)?,
+        disk: parse_df(df_text)?,
+        uptime_s: parse_uptime(up_text).unwrap_or(0),
+        net1: net_sums(net1_text),
+        net2: net_sums(net2_text),
+    })
+}
+
 fn split_kv(line: &str) -> (&str, u64) {
     let mut parts = line.split(':');
     let key = parts.next().unwrap_or("").trim();
@@ -203,6 +284,23 @@ mod tests {
     #[test]
     fn uptime_math() {
         assert_eq!(parse_uptime("12345.67 0.00").unwrap(), 12345);
+    }
+
+    #[test]
+    fn metrics_bundle_parses_all_sections() {
+        let text = format!(
+            "{MARKER_STAT1}\n{STAT1}{MARKER_NET1}\nInter-|hdr\n face|hdr\n eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\n{MARKER_MEM}\nMemTotal: 2000000 kB\nMemAvailable: 500000 kB\n{MARKER_DF}\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 1000000 400000 600000 40% /\n{MARKER_UP}\n999.5 1.0\n{MARKER_STAT2}\n{STAT2}{MARKER_NET2}\nInter-|hdr\n face|hdr\n eth0: 1500 0 0 0 0 0 0 0 2600 0 0 0 0 0 0 0\n"
+        );
+        let b = parse_metrics_bundle(&text).unwrap();
+        assert_eq!(b.stat1.total, 920);
+        assert_eq!(b.stat2.total, 1075);
+        assert_eq!(b.meminfo.used_pct(), 75.0);
+        assert_eq!(b.disk.used_pct(), 40.0);
+        assert_eq!(b.uptime_s, 999);
+        assert_eq!(b.net1, (1000, 2000));
+        assert_eq!(b.net2, (1500, 2600));
+        // Missing sections are an error, not silently zero metrics.
+        assert!(parse_metrics_bundle("nothing here").is_err());
     }
 
     #[test]

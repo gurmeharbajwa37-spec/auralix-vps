@@ -170,6 +170,14 @@ pub async fn run(data: &Data) -> Report {
             "tunnels",
             "pinggy enabled but the ssh client is missing — tunnel commands will fail (install openssh-client)",
         ));
+    } else if data.config.pinggy_enabled
+        && data.config.pinggy_proxy.is_some()
+        && !crate::network::pinggy::binary_available("nc")
+    {
+        checks.push(CheckResult::warn(
+            "tunnels",
+            "AURALIX_PINGGY_PROXY is set but nc (netcat) is missing — Pinggy tunnels via proxy will fail (install netcat-openbsd)",
+        ));
     } else if data.config.cloudflared_enabled
         && !crate::network::cloudflare::binary_available("cloudflared")
     {

@@ -41,13 +41,24 @@ pub fn extract_url(line: &str) -> Option<String> {
 
 /// Wrapper script passed to `sshx --shell`. It contains only a validated VPS
 /// name and never interpolates user-controlled text.
+///
+/// Details that matter for a sane web terminal:
+/// - `-t` forces a PTY inside the guest, so the shell is interactive
+///   (prompt and job control appear immediately) regardless of how
+///   sshx spawned the wrapper.
+/// - The guest command prefers `bash -l`: `/bin/sh` is dash on
+///   Debian/Ubuntu, whose login prompt is a bare `#`, and typing `su`
+///   then visibly swaps to a different (bash) terminal. Guests without
+///   bash (Alpine) fall back to `sh -l`.
+/// - `unset PS1` on the wrapper: an empty `PS1` inherited through the
+///   exec chain makes Debian's profile/bashrc keep an empty prompt.
 pub fn shell_script(runtime: &str, vps_name: &str) -> Result<String> {
     match runtime {
         "incus" => Ok(format!(
-            "#!/bin/sh\nexec incus exec {vps_name} -- /bin/sh -l\n"
+            "#!/bin/sh\nunset PS1\nexec incus exec -t {vps_name} -- /bin/sh -lc 'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi'\n"
         )),
         "lxd" => Ok(format!(
-            "#!/bin/sh\nexec lxc exec {vps_name} -- /bin/sh -l\n"
+            "#!/bin/sh\nunset PS1\nexec lxc exec -t {vps_name} -- /bin/sh -lc 'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi'\n"
         )),
         "mock" => Ok(format!(
             "#!/bin/sh\nprintf '%s\\n' 'Auralix VPS mock terminal' 'Instance: {vps_name}' '' 'This bot is running on the mock runtime, so no real guest shell is attached.' 'Switch AURALIX_RUNTIME to a real Incus/LXD host for live terminal access.'\nexec sleep 1800\n"
@@ -174,9 +185,13 @@ mod tests {
     #[test]
     fn shell_script_is_guest_scoped_and_safe() {
         let incus = shell_script("incus", "user-123-vps").unwrap();
-        assert!(incus.contains("exec incus exec user-123-vps -- /bin/sh -l"));
+        assert!(incus.contains("exec incus exec -t user-123-vps -- /bin/sh -lc"));
+        assert!(incus.contains("exec bash -l"));
+        assert!(incus.contains("else exec sh -l"));
+        assert!(incus.contains("unset PS1"));
         let lxd = shell_script("lxd", "user-123-vps").unwrap();
-        assert!(lxd.contains("exec lxc exec user-123-vps -- /bin/sh -l"));
+        assert!(lxd.contains("exec lxc exec -t user-123-vps -- /bin/sh -lc"));
+        assert!(lxd.contains("exec bash -l"));
         let mock = shell_script("mock", "user-123-vps").unwrap();
         assert!(mock.contains("Auralix VPS mock terminal"));
         assert!(!mock.contains("exec /bin/sh"));

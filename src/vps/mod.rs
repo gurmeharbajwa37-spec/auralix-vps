@@ -125,10 +125,19 @@ pub async fn create_vps_on(
         node: node.to_string(),
     };
 
-    let created = runtime.create(&spec).await.inspect_err(|e| {
-        progress("failed", 100.0);
-        let _ = e;
-    })?;
+    let created = match runtime.create(&spec).await {
+        Ok(created) => created,
+        Err(e) => {
+            progress("failed", 100.0);
+            // Roll back the draft row: the instance does not exist, and
+            // leaving the row behind would squat the name in `creating`
+            // state forever.
+            let _ = repo::purge(db.pool(), &vps.id).await;
+            // Best effort: remove any partially created instance.
+            let _ = runtime.delete(&vps.name).await;
+            return Err(e);
+        }
+    };
     progress("creating", 60.0);
 
     let ip = runtime

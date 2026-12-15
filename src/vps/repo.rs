@@ -200,6 +200,17 @@ pub async fn mark_deleted(pool: &SqlitePool, id: &str) -> Result<()> {
     set_status(pool, id, "deleted").await
 }
 
+/// Hard-delete a row. Used to roll back draft rows whose runtime
+/// instance was never created, so a failed deploy does not squat the
+/// VPS name (soft-deleted rows still reserve their name).
+pub async fn purge(pool: &SqlitePool, id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM vps WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Toggle suspended flag.
 pub async fn set_suspended(pool: &SqlitePool, id: &str, suspended: bool) -> Result<()> {
     sqlx::query("UPDATE vps SET suspended = ?, updated_at = ? WHERE id = ?")

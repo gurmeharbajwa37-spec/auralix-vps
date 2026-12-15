@@ -127,12 +127,29 @@ impl VmRuntime for LxdLikeRuntime {
         args.push(format!("limits.cpu={}", spec.cpu));
         args.push("-c".into());
         args.push(format!("limits.memory={}MiB", spec.memory_mb));
-        args.push("-d".into());
-        args.push(format!("root,size={}GiB", spec.disk_gb));
         args.push(spec.image.clone());
         args.push(spec.name.clone());
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         self.run(&arg_refs).await?;
+        // Apply the requested root disk size after launch instead of via
+        // `-d root,size=...`: at launch time Incus enforces the size with
+        // a btrfs qgroup limit and instance creation fails outright on
+        // hosts where qgroup operations are unavailable (e.g. Incus
+        // nested inside a container: "invalid qgroupid or subvolume
+        // path"). Creating first and overriding afterwards still
+        // enforces the limit on normal hosts, and creation keeps
+        // working where qgroups are unavailable — the size override is
+        // therefore best-effort and its failure is tolerated.
+        let _ = self
+            .run(&[
+                "config",
+                "device",
+                "override",
+                &spec.name,
+                "root",
+                &format!("size={}GiB", spec.disk_gb),
+            ])
+            .await;
         self.info(&spec.name).await
     }
 
@@ -181,10 +198,13 @@ impl VmRuntime for LxdLikeRuntime {
             &format!("{memory_mb}MiB"),
         ])
         .await?;
+        // `override`, not `set`: the root device is inherited from the
+        // profile, and `config device set` refuses to modify
+        // profile-provided devices on an individual instance.
         self.run(&[
             "config",
             "device",
-            "set",
+            "override",
             name,
             "root",
             &format!("size={disk_gb}GiB"),

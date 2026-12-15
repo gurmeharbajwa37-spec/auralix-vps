@@ -29,11 +29,15 @@ impl Output {
     }
 
     /// Combined trimmed output for error messages (redacted by caller).
+    ///
+    /// Stderr is preferred: tools like `incus launch` write progress
+    /// ("Launching …") to stdout and the actual `Error: …` line to
+    /// stderr, so stdout-first would hide the real failure.
     pub fn tail(&self, max: usize) -> String {
-        let mut text = if self.stdout.trim().is_empty() {
-            self.stderr.trim().to_string()
-        } else {
+        let mut text = if self.stderr.trim().is_empty() {
             self.stdout.trim().to_string()
+        } else {
+            self.stderr.trim().to_string()
         };
         if text.len() > max {
             let cut = text.len() - max;
@@ -162,6 +166,21 @@ mod tests {
             .unwrap();
         assert!(out.ok());
         assert_eq!(out.stdout.trim(), "payload");
+    }
+
+    #[test]
+    fn tail_prefers_stderr_over_stdout_progress() {
+        // `incus launch` prints progress to stdout and errors to stderr;
+        // the error detail must surface, not the progress line.
+        let out = Output {
+            code: 1,
+            stdout: "Launching daman-jot-vps\n".into(),
+            stderr: "Error: Failed instance creation: boom\n".into(),
+            timed_out: false,
+        };
+        let detail = out.tail(300);
+        assert!(detail.contains("Error: Failed instance creation: boom"));
+        assert!(!detail.contains("Launching"));
     }
 
     #[test]

@@ -37,7 +37,7 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 | terminal (web terminal) | done | token-based link, 30 min TTL, DM-delivered |
 | shareable terminal session | done | real `sshx.io` link via host `sshx` CLI on Linux guests (link DM-only, 30 min TTL); token link fallback when binary is absent |
 | share-user / share-ruser / whitelist | done | whitelist table drives shared management |
-| pinggy / reconnect-pinggy | partial | command + status wired; public URL capture needs a long-running tunnel supervisor on the host |
+| pinggy / reconnect-pinggy | done | real public TCP tunnel via system `ssh` to Pinggy's free TCP endpoint (`tcp@free.pinggy.io`, Serveo fallback); `&pinggy <name>` exposes guest SSH (installs/configures sshd, host→guest 22 forward) and DMs the Termius host/port + root login; address never posted in channels or audit logs; requires host egress to the tunnel edge |
 | tunnel-status | done | binary presence + enablement per tunnel type |
 | cloudflare-status / cloudflare-fix | done | probe via `cloudflared --version` |
 | ports / ports-add-user / ports-remove-user | done | proxy devices in runtime, reserved-port rules |

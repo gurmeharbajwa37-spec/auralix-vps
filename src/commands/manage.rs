@@ -691,9 +691,9 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 ctx.refuse("Pinggy is disabled in config.").await;
                 return Ok(());
             }
-            if !crate::process::binary_exists("pinggy") {
+            if !crate::network::pinggy::available() {
                 let desc = format!(
-                    "The `pinggy` CLI is not installed on this host, so no tunnel can start for **{}** yet.\n\nAn admin can install `pinggy`; then press **Pinggy** again.",
+                    "The `ssh` tunnel client is not installed on this host, so no tunnel can start for **{}** yet.\n\nAn admin can install `openssh-client`; then press **Pinggy** again.",
                     vps_row.name
                 );
                 let card = action_notice(
@@ -710,36 +710,21 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &vps_row.id)
                 .await
                 .unwrap_or_default();
-            let options: Vec<(u16, String)> = ports
-                .iter()
-                .filter_map(|p| {
-                    u16::try_from(p.port)
-                        .ok()
-                        .map(|port| (port, p.protocol.clone()))
-                })
-                .collect();
-            if options.is_empty() {
-                let desc = format!(
-                    "**{}** has no open ports yet. Open one with `&ports-add-user {} <port>`, then press **Pinggy** again.",
-                    vps_row.name, vps_row.name
-                );
-                let card = action_notice(
-                    &ctx.data,
-                    &actor,
-                    &vps_row,
-                    ui::tokens::WARNING,
-                    "Pinggy tunnel",
-                    &desc,
-                );
-                ctx.respond_private(card).await;
-                return Ok(());
-            }
+            // SSH (port 22) is always offered for Termius, plus any ports
+            // the owner already opened with `&ports-add-user`.
+            let mut options: Vec<(u16, String)> = vec![(22, "tcp".to_string())];
+            options.extend(ports.iter().filter_map(|p| {
+                u16::try_from(p.port)
+                    .ok()
+                    .filter(|port| *port != 22)
+                    .map(|port| (port, p.protocol.clone()))
+            }));
             let card = ui::Card::new()
                 .embed(|_e| {
                     ui::card::base_embed(
                         "Pinggy tunnel",
                         format!(
-                            "Pick the open port on **{}** to expose through Pinggy.",
+                            "Pick what to expose on **{}** through Pinggy. **SSH (port 22)** is for connecting from Termius; the public address is sent to your DMs only.",
                             vps_row.name
                         ),
                         ui::tokens::INFO,
@@ -767,65 +752,106 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 return Ok(());
             };
             let protocol = protocol.to_string();
-            let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &vps_row.id)
-                .await
-                .unwrap_or_default();
-            if !ports
-                .iter()
-                .any(|p| p.port == i64::from(port) && p.protocol == protocol)
-            {
-                ctx.refuse("That port is not open on this VPS.").await;
+            if protocol != "tcp" {
+                ctx.refuse("Pinggy tunnels are TCP only.").await;
                 return Ok(());
+            }
+            // Port 22 (Termius SSH) is always allowed; other ports must be
+            // opened first with `&ports-add-user`.
+            if port != 22 {
+                let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &vps_row.id)
+                    .await
+                    .unwrap_or_default();
+                if !ports
+                    .iter()
+                    .any(|p| p.port == i64::from(port) && p.protocol == protocol)
+                {
+                    ctx.refuse("That port is not open on this VPS.").await;
+                    return Ok(());
+                }
             }
             if !ctx.data.config.pinggy_enabled {
                 ctx.refuse("Pinggy is disabled in config.").await;
                 return Ok(());
             }
             ctx.defer_private().await;
-            let rt = match ctx.data.runtimes.for_node(&vps_row.node) {
-                Ok(rt) => rt,
-                Err(e) => {
-                    fail_notice(ctx, &vps_row.id, "Pinggy failed", &e, true).await;
-                    return Ok(());
+            match crate::commands::access::open_tunnel(&ctx.data, &vps_row, port).await {
+                Ok((endpoint, pw)) => {
+                    audit(
+                        ctx,
+                        "manage-pinggy",
+                        &vps_row.name,
+                        &format!(
+                            "guest port {port} via {}; endpoint withheld",
+                            endpoint.provider
+                        ),
+                    )
+                    .await;
+                    let body = dm::tunnel_dm_body(
+                        &vps_row.name,
+                        &endpoint.to_string(),
+                        &endpoint.provider,
+                        port,
+                        pw.as_deref(),
+                    );
+                    let title = if port == 22 {
+                        "Pinggy tunnel — Termius SSH"
+                    } else {
+                        "Pinggy tunnel"
+                    };
+                    match dm::dm_or_park(&ctx.serenity.http, &ctx.data, ctx.user(), title, &body)
+                        .await
+                    {
+                        Ok(None) => {
+                            let desc = if port == 22 {
+                                format!(
+                                    "A public SSH tunnel to **{}** is live. Paste the Termius host, port and login from your DMs. I never post the address here.",
+                                    vps_row.name
+                                )
+                            } else {
+                                format!(
+                                    "A public tunnel to port **{port}** on **{}** is live. The address was sent to your DMs only.",
+                                    vps_row.name
+                                )
+                            };
+                            let card = action_notice(
+                                &ctx.data,
+                                &actor,
+                                &vps_row,
+                                ui::tokens::SUCCESS,
+                                "Pinggy tunnel live",
+                                &desc,
+                            );
+                            ctx.edit_private(card).await;
+                        }
+                        Ok(Some(token)) => {
+                            let desc = format!(
+                                "A Pinggy tunnel for **{}** is live, but I could not DM you the address, so I did not post it here.\n\nEnable **Direct messages from server members**, then press **Retry DM**.",
+                                vps_row.name
+                            );
+                            let mut rows =
+                                ui::components::manage_action_rows(&vps_row.id, is_admin);
+                            rows.push(ui::components::retry_dm_row(&token));
+                            let card = ui::Card::new()
+                                .embed(|_e| {
+                                    ui::card::base_embed(
+                                        "Could not DM tunnel address",
+                                        &desc,
+                                        ui::tokens::WARNING,
+                                        "manage",
+                                        &ctx.data.config.brand,
+                                    )
+                                })
+                                .components(rows);
+                            ctx.edit_private(card).await;
+                        }
+                        Err(e) => {
+                            fail_notice(ctx, &vps_row.id, "Pinggy failed", &e, true).await;
+                        }
+                    }
                 }
-            };
-            if rt
-                .exec(&vps_row.name, &["sh", "-c", "echo tunnel-ready"])
-                .await
-                .is_err()
-            {
-                let card = action_notice(
-                    &ctx.data,
-                    &actor,
-                    &vps_row,
-                    ui::tokens::ERROR,
-                    "Pinggy tunnel",
-                    "The instance is not reachable. Start it first, then press **Pinggy** again.",
-                );
-                ctx.edit_private(card).await;
-                return Ok(());
+                Err(e) => fail_notice(ctx, &vps_row.id, "Pinggy failed", &e, true).await,
             }
-            let _args = crate::network::pinggy::tunnel_args("pinggy", port, "");
-            audit(
-                ctx,
-                "manage-pinggy",
-                &vps_row.name,
-                &format!("port={port}/{protocol}"),
-            )
-            .await;
-            let desc = format!(
-                "A Pinggy tunnel for `{port}/{protocol}` on **{}** has been queued. Check `&tunnel-status {}` for the public URL.",
-                vps_row.name, vps_row.name
-            );
-            let card = action_notice(
-                &ctx.data,
-                &actor,
-                &vps_row,
-                ui::tokens::SUCCESS,
-                "Pinggy tunnel requested",
-                &desc,
-            );
-            ctx.edit_private(card).await;
         }
         "status" => {
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
@@ -969,35 +995,12 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
     Ok(())
 }
 
-/// Best-effort sshd presence check/install inside the guest (same as `&ssh`).
+/// Best-effort sshd install/configure inside the guest (same as `&ssh`).
 async fn ensure_ssh(ctx: &InteractionCtx, v: &Vps) {
     let Ok(rt) = ctx.data.runtimes.for_node(&v.node) else {
         return;
     };
-    if let Ok(out) = rt
-        .exec(
-            &v.name,
-            &[
-                "sh",
-                "-c",
-                "command -v sshd >/dev/null && echo ok || echo missing",
-            ],
-        )
-        .await
-    {
-        if out.stdout.trim() == "missing" {
-            let _ = rt
-                .exec(
-                    &v.name,
-                    &[
-                        "sh",
-                        "-c",
-                        "(command -v apt-get >/dev/null && apt-get install -y openssh-server) || true",
-                    ],
-                )
-                .await;
-        }
-    }
+    let _ = crate::access::ssh::ensure_ssh_server(rt.as_ref(), v).await;
 }
 
 #[cfg(test)]

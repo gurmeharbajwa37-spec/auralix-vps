@@ -99,30 +99,52 @@ async fn ensure_ssh_ready(
 ) -> crate::errors::Result<()> {
     let data = ctx.data();
     let rt = data.runtimes.for_node(&row.node)?;
-    let out = rt
-        .exec(
-            &row.name,
-            &[
-                "sh",
-                "-c",
-                "command -v sshd >/dev/null && echo ok || echo missing",
-            ],
-        )
-        .await?;
-    if out.stdout.trim() == "missing" {
-        // Best-effort install; mock runtimes simply succeed.
-        let _ = rt
-            .exec(
-                &row.name,
-                &[
-                    "sh",
-                    "-c",
-                    "(command -v apt-get >/dev/null && apt-get install -y openssh-server) || true",
-                ],
-            )
-            .await;
+    crate::access::ssh::ensure_ssh_server(rt.as_ref(), row).await
+}
+
+/// Open a public tunnel to a guest port and return the endpoint (plus the
+/// root password for SSH tunnels). Shared by `&pinggy`, `&reconnect-pinggy`
+/// and the manage panel Pinggy button. The endpoint is a secret: callers
+/// must deliver it by DM only and never log or audit it.
+pub(crate) async fn open_tunnel(
+    data: &crate::commands::Data,
+    row: &crate::vps::models::Vps,
+    guest_port: u16,
+) -> crate::errors::Result<(crate::network::pinggy::Endpoint, Option<String>)> {
+    let rt = data.runtimes.for_node(&row.node)?;
+    rt.exec(&row.name, &["sh", "-c", "echo ready"])
+        .await
+        .map_err(|_| {
+            crate::errors::AuralixError::runtime(format!(
+                "instance {} is not reachable — start it first, then try again",
+                row.name
+            ))
+        })?;
+    if guest_port == 22 {
+        // Termius needs a listening sshd that accepts root password login.
+        crate::access::ssh::ensure_ssh_server(rt.as_ref(), row).await?;
     }
-    Ok(())
+    let map = crate::network::ports::ensure_tunnel_forward(
+        data.db.pool(),
+        rt.as_ref(),
+        &row.id,
+        &row.name,
+        guest_port,
+    )
+    .await?;
+    let endpoint = crate::network::pinggy::start_tunnel(&row.id, map.host_port, guest_port).await?;
+    let password = if guest_port == 22 {
+        let pw = password::ensure_password(data.db.pool(), &data.redactor, &row.id, "root").await?;
+        // Keep the guest password in sync with the stored one so the DM'd
+        // password actually logs in via Termius.
+        if let Err(e) = rt.set_password(&row.name, "root", &pw).await {
+            tracing::warn!(target: "access", "set_password for tunnel failed: {e}");
+        }
+        Some(pw)
+    } else {
+        None
+    };
+    Ok((endpoint, password))
 }
 
 /// SSH service status and port.
@@ -853,7 +875,11 @@ pub async fn whitelist(
     Ok(())
 }
 
-/// Open a Pinggy tunnel to a port.
+/// Open a public Pinggy TCP tunnel to a VPS port.
+///
+/// `&pinggy <name>` exposes the guest SSH server (port 22) so the owner can
+/// connect from Termius; `&pinggy <name> <port>` exposes another guest port.
+/// The public address is a secret and is only delivered by DM.
 #[poise::command(prefix_command)]
 pub async fn pinggy(
     ctx: Context<'_>,
@@ -865,8 +891,150 @@ pub async fn pinggy(
     }
     let data = ctx.data();
     let brand = &data.config.brand;
-    let (Some(name), Some(port)) = (name, port) else {
+    let Some(name) = name else {
         send_card(ctx, usage_card(ctx, "pinggy").await).await?;
+        return Ok(());
+    };
+    // No port = SSH for Termius. Port 22 is allowed explicitly; any other
+    // privileged/reserved port is refused.
+    let guest_port = port.unwrap_or(22);
+    if guest_port != 22 {
+        if let Err(e) = validation::validate_port(guest_port) {
+            send_card(
+                ctx,
+                ui::error(
+                    "access",
+                    brand,
+                    &e.to_string(),
+                    "Pick a port above 1024 that is not reserved, or omit the port for SSH.",
+                    "AUR-E-VAL",
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+    if !data.config.pinggy_enabled {
+        send_card(
+            ctx,
+            ui::error(
+                "access",
+                brand,
+                "Pinggy is disabled in config",
+                "Ask an admin to enable AURALIX_PINGGY_ENABLED.",
+                "AUR-E-CFG",
+            ),
+        )
+        .await?;
+        return Ok(());
+    }
+    if !crate::network::pinggy::available() {
+        send_card(
+            ctx,
+            ui::error(
+                "access",
+                brand,
+                "Tunnel client unavailable",
+                "The `ssh` client is not installed on this host. An admin can install `openssh-client` and retry.",
+                "AUR-E-CFG",
+            ),
+        )
+        .await?;
+        return Ok(());
+    }
+    let row = match load_vps(&ctx, &name).await {
+        Ok(row) => row,
+        Err(e) => {
+            send_card(
+                ctx,
+                ui::error(
+                    "access",
+                    brand,
+                    &e.to_string(),
+                    "Check `&myvps`.",
+                    "AUR-E-404",
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+    match open_tunnel(data, &row, guest_port).await {
+        Ok((endpoint, pw)) => {
+            crate::security::audit::record(
+                &data.db,
+                ctx.author().id.get(),
+                ctx.guild_id().map(|g| g.get()),
+                "pinggy",
+                &row.name,
+                "ok",
+                &format!(
+                    "guest port {guest_port} via {}; endpoint withheld",
+                    endpoint.provider
+                ),
+            )
+            .await;
+            let body = crate::commands::dm::tunnel_dm_body(
+                &row.name,
+                &endpoint.to_string(),
+                &endpoint.provider,
+                guest_port,
+                pw.as_deref(),
+            );
+            let title = if guest_port == 22 {
+                "Pinggy tunnel — Termius SSH"
+            } else {
+                "Pinggy tunnel"
+            };
+            if let Err(e) = deliver_secret(ctx, title, &body).await {
+                tracing::warn!(target: "access", "pinggy DM delivery failed: {e}");
+            }
+            let desc = if guest_port == 22 {
+                format!(
+                    "A public SSH tunnel to **{}** is live. Your Termius host/port and login were sent to your DMs — I never post them in channels.",
+                    row.name
+                )
+            } else {
+                format!(
+                    "A public tunnel to port **{guest_port}** on **{}** is live. The address was sent to your DMs — I never post it in channels.",
+                    row.name
+                )
+            };
+            send_card(
+                ctx,
+                ui::success("access", brand, "Pinggy tunnel live", &desc),
+            )
+            .await?;
+        }
+        Err(e) => {
+            send_card(
+                ctx,
+                ui::error(
+                    "access",
+                    brand,
+                    "Pinggy tunnel failed",
+                    &format!(
+                        "{e}\n\nIf the tunnel edge cannot be reached from this host, try again in a minute or ask an admin to check host connectivity."
+                    ),
+                    "AUR-E-RTM",
+                ),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Restart the Pinggy tunnel (fresh public address, delivered by DM).
+#[poise::command(prefix_command)]
+pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::VpsUser).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let brand = &data.config.brand;
+    let Some(name) = name else {
+        send_card(ctx, usage_card(ctx, "reconnect-pinggy").await).await?;
         return Ok(());
     };
     if !data.config.pinggy_enabled {
@@ -883,53 +1051,8 @@ pub async fn pinggy(
         .await?;
         return Ok(());
     }
-    if let Err(e) = validation::validate_port(port) {
-        send_card(
-            ctx,
-            ui::error(
-                "access",
-                brand,
-                &e.to_string(),
-                "Pick a port above 1024 that is not reserved.",
-                "AUR-E-VAL",
-            ),
-        )
-        .await?;
-        return Ok(());
-    }
-    match load_vps(&ctx, &name).await {
-        Ok(row) => {
-            let args = crate::network::pinggy::tunnel_args("pinggy", port, "");
-            let rt = data.runtimes.for_node(&row.node)?;
-            let out = rt.exec(&row.name, &["sh", "-c", "echo tunnel-ready"]).await;
-            if out.is_err() {
-                send_card(
-                    ctx,
-                    ui::error(
-                        "access",
-                        brand,
-                        "instance is not reachable",
-                        "Start it with `&start` first.",
-                        "AUR-E-RTM",
-                    ),
-                )
-                .await?;
-                return Ok(());
-            }
-            let _ = args;
-            send_card(
-                ctx,
-                ui::success(
-                    "access",
-                    brand,
-                    "Tunnel requested",
-                    &format!(
-                        "A Pinggy TCP tunnel for port `{port}` on **{name}** has been queued. Check `&tunnel-status {name}` for the public URL."
-                    ),
-                ),
-            )
-            .await?;
-        }
+    let row = match load_vps(&ctx, &name).await {
+        Ok(row) => row,
         Err(e) => {
             send_card(
                 ctx,
@@ -942,25 +1065,13 @@ pub async fn pinggy(
                 ),
             )
             .await?;
+            return Ok(());
         }
-    }
-    Ok(())
-}
-
-/// Restart the Pinggy tunnel.
-#[poise::command(prefix_command)]
-pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::VpsUser).await? {
-        return Ok(());
-    }
-    let data = ctx.data();
-    let brand = &data.config.brand;
-    let Some(name) = name else {
-        send_card(ctx, usage_card(ctx, "reconnect-pinggy").await).await?;
-        return Ok(());
     };
-    match load_vps(&ctx, &name).await {
-        Ok(row) => {
+    // Reconnect the SSH tunnel (port 22), replacing any existing one.
+    crate::network::pinggy::stop_tunnel(&row.id).await;
+    match open_tunnel(data, &row, 22).await {
+        Ok((endpoint, pw)) => {
             crate::security::audit::record(
                 &data.db,
                 ctx.author().id.get(),
@@ -968,16 +1079,29 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
                 "reconnect-pinggy",
                 &row.name,
                 "ok",
-                "",
+                &format!("guest port 22 via {}; endpoint withheld", endpoint.provider),
             )
             .await;
+            let body = crate::commands::dm::tunnel_dm_body(
+                &row.name,
+                &endpoint.to_string(),
+                &endpoint.provider,
+                22,
+                pw.as_deref(),
+            );
+            if let Err(e) = deliver_secret(ctx, "Pinggy tunnel — Termius SSH", &body).await {
+                tracing::warn!(target: "access", "reconnect-pinggy DM delivery failed: {e}");
+            }
             send_card(
                 ctx,
                 ui::success(
                     "access",
                     brand,
-                    "Tunnel reconnecting",
-                    &format!("Pinggy for **{name}** is restarting; check `&tunnel-status {name}`."),
+                    "Tunnel refreshed",
+                    &format!(
+                        "A fresh public SSH tunnel for **{}** is live. The new Termius address was sent to your DMs.",
+                        row.name
+                    ),
                 ),
             )
             .await?;
@@ -988,9 +1112,9 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
                 ui::error(
                     "access",
                     brand,
+                    "Pinggy reconnect failed",
                     &e.to_string(),
-                    "Check `&myvps`.",
-                    "AUR-E-404",
+                    "AUR-E-RTM",
                 ),
             )
             .await?;
@@ -1012,12 +1136,30 @@ pub async fn tunnel_status(ctx: Context<'_>, name: Option<String>) -> Result<(),
         return Ok(());
     };
     match load_vps(&ctx, &name).await {
-        Ok(_row) => {
-            let pinggy = crate::network::pinggy::status("pinggy", data.config.pinggy_enabled, 0);
+        Ok(row) => {
+            let pinggy = crate::network::pinggy::status(
+                "ssh",
+                data.config.pinggy_enabled,
+                crate::network::pinggy::active_count(),
+            );
             let cf =
                 crate::network::cloudflare::status("cloudflared", data.config.cloudflared_enabled);
+            // The public address is a secret and is never shown here — it
+            // only ever goes to the owner's DMs.
+            let tunnel_line = match crate::network::pinggy::active_tunnel(&row.id) {
+                Some(info) => {
+                    let started = chrono::DateTime::from_timestamp(info.started_at, 0)
+                        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                        .unwrap_or_else(|| info.started_at.to_string());
+                    format!(
+                        "active via {} to guest port {} (since {started}); address is in the owner's DMs",
+                        info.provider, info.guest_port
+                    )
+                }
+                None => format!("none — run `&pinggy {name}` to open one"),
+            };
             let desc = format!(
-                "**{name}**\nPinggy: {} (binary {})\nCloudflare: {} (binary {})\n\nOpen ports: `&ports {name}`",
+                "**{name}**\nPinggy: {} (ssh client {})\nTunnel: {tunnel_line}\nCloudflare: {} (binary {})\n\nOpen ports: `&ports {name}`",
                 if pinggy.enabled { "enabled" } else { "disabled" },
                 if pinggy.binary_present { "found" } else { "missing" },
                 if cf.enabled { "enabled" } else { "disabled" },

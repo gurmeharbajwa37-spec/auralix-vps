@@ -1,14 +1,65 @@
-//! Pinggy TCP tunnel management (binary-based, argument vectors only).
+//! Public TCP tunnel management (Pinggy first, Serveo fallback).
+//!
+//! A tunnel is a long-lived `ssh -T` session to a tunnel edge with a remote
+//! forward (`-R 0:127.0.0.1:<local_port>`). Pinggy's free TCP endpoint
+//! (`tcp@free.pinggy.io`) answers with a `tcp://<host>.pinggy.link:<port>`
+//! address; Serveo's free TCP forwarding (`ssh -R 0:... serveo.net`) is used
+//! automatically when Pinggy cannot be reached from this host. The public
+//! `host:port` endpoint is a secret-ish credential (anyone holding it can
+//! reach the guest service), so it is only ever returned to the caller for
+//! DM delivery — never logged or audited.
+//!
+//! Everything runs via `tokio::process::Command` argument vectors; no shell
+//! strings are built.
 
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Child;
+use tokio::sync::mpsc;
 
 use crate::errors::{AuralixError, Result};
 use crate::process;
 
-/// Status of the Pinggy integration.
+/// How long a tunnel session may live before it is reaped.
+pub const TUNNEL_TTL_SECS: u64 = 6 * 3600;
+
+/// A public tunnel endpoint (`host:port`) handed to users for Termius etc.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Endpoint {
+    /// Tunnel provider (`Pinggy` or `Serveo`).
+    pub provider: String,
+    /// Public hostname clients connect to.
+    pub host: String,
+    /// Public TCP port clients connect to.
+    pub port: u16,
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.host, self.port)
+    }
+}
+
+/// Non-secret tunnel metadata (safe for status cards and audit logs).
+#[derive(Debug, Clone)]
+pub struct TunnelInfo {
+    /// Provider name.
+    pub provider: String,
+    /// Guest port being exposed.
+    pub guest_port: u16,
+    /// Unix timestamp when the tunnel started.
+    pub started_at: i64,
+}
+
+/// Status of the tunnel integration.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PinggyStatus {
-    /// Binary found in PATH.
+    /// Tunnel client (`ssh`) found in PATH.
     pub binary_present: bool,
     /// Binary used.
     pub binary: String,
@@ -18,26 +69,36 @@ pub struct PinggyStatus {
     pub active_tunnels: usize,
 }
 
-/// Check whether the pinggy binary is available.
+struct TunnelRecord {
+    id: u64,
+    provider: String,
+    guest_port: u16,
+    started_at: i64,
+    child: std::sync::Arc<tokio::sync::Mutex<Child>>,
+}
+
+fn registry() -> &'static Mutex<HashMap<String, TunnelRecord>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, TunnelRecord>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lock_registry() -> std::sync::MutexGuard<'static, HashMap<String, TunnelRecord>> {
+    match registry().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Check whether a binary is available.
 pub fn binary_available(bin: &str) -> bool {
     process::binary_exists(bin)
 }
 
-/// Build the argument vector for a tunnel. No shell strings are used.
-///
-/// `token` may be empty for free tunnels.
-pub fn tunnel_args(bin: &str, host: u16, token: &str) -> Vec<String> {
-    let mut args = vec![bin.to_string()];
-    if token.is_empty() {
-        args.push("tcp".into());
-    } else {
-        args.push("-t".into());
-        args.push(token.to_string());
-        args.push("tcp".into());
-    }
-    args.push("-p".into());
-    args.push(host.to_string());
-    args
+/// Whether the tunnel client is available. Tunnels run over the system
+/// `ssh` client (Pinggy's documented SSH method), so the separate `pinggy`
+/// CLI binary is not required.
+pub fn available() -> bool {
+    binary_available("ssh")
 }
 
 /// Report current status.
@@ -50,7 +111,7 @@ pub fn status(bin: &str, enabled: bool, active: usize) -> PinggyStatus {
     }
 }
 
-/// Probe the binary with a short-lived run (used by self-check).
+/// Probe a binary with a short-lived run (used by self-check).
 pub async fn probe(bin: &str) -> Result<String> {
     if !binary_available(bin) {
         return Err(AuralixError::not_found(format!(
@@ -61,28 +122,402 @@ pub async fn probe(bin: &str) -> Result<String> {
     Ok(out.tail(120))
 }
 
+/// Tunnel provider description.
+struct Provider {
+    name: &'static str,
+    /// ssh destination argument (`user@host` or bare host).
+    destination: &'static str,
+    /// ssh server port (`-p`), when not the default 22.
+    server_port: Option<u16>,
+    /// Seconds to wait for the public endpoint line.
+    timeout_secs: u64,
+}
+
+const PINGGY: Provider = Provider {
+    name: "Pinggy",
+    destination: "tcp@free.pinggy.io",
+    server_port: Some(443),
+    timeout_secs: 25,
+};
+
+const SERVEO: Provider = Provider {
+    name: "Serveo",
+    destination: "serveo.net",
+    server_port: None,
+    timeout_secs: 20,
+};
+
+/// Build the `ssh` argument vector for a tunnel to `local_port` on this
+/// host. No shell strings are used.
+pub fn ssh_args(provider_name: &str, local_port: u16) -> Vec<String> {
+    let (destination, server_port) = match provider_name {
+        "Serveo" => (SERVEO.destination, SERVEO.server_port),
+        _ => (PINGGY.destination, PINGGY.server_port),
+    };
+    let mut args: Vec<String> = vec![
+        "-T".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=no".into(),
+        "-o".into(),
+        "UserKnownHostsFile=/dev/null".into(),
+        "-o".into(),
+        "LogLevel=ERROR".into(),
+        "-o".into(),
+        "ServerAliveInterval=20".into(),
+        "-o".into(),
+        "ServerAliveCountMax=3".into(),
+        "-o".into(),
+        "TCPKeepAlive=yes".into(),
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+        "-o".into(),
+        "ConnectTimeout=15".into(),
+        "-o".into(),
+        "PreferredAuthentications=keyboard-interactive,password".into(),
+        "-o".into(),
+        "PubkeyAuthentication=no".into(),
+    ];
+    if let Some(port) = server_port {
+        args.push("-p".into());
+        args.push(port.to_string());
+    }
+    args.push("-R".into());
+    args.push(format!("0:127.0.0.1:{local_port}"));
+    args.push(destination.into());
+    args
+}
+
+fn split_host_port(token: &str) -> Option<(String, u16)> {
+    let (host, port) = token.rsplit_once(':')?;
+    if host.is_empty() || !host.contains('.') {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+/// Extract a public `host:port` endpoint from tunnel-client output.
+fn parse_endpoint(text: &str, provider: &str) -> Option<Endpoint> {
+    let tokens = text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`' | '|' | '\u{1b}')
+    });
+    for token in tokens {
+        let clean = token.trim_matches(|c| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+        let candidate = clean.strip_prefix("tcp://").unwrap_or(clean);
+        let candidate = candidate.split('/').next().unwrap_or(candidate);
+        let Some((host, port)) = split_host_port(candidate) else {
+            continue;
+        };
+        let accepted = match provider {
+            "Serveo" => {
+                host.ends_with("serveo.net")
+                    || host.ends_with("serveousercontent.com")
+                    || host == "serveo.net"
+            }
+            _ => host.contains("pinggy.link"),
+        };
+        if accepted {
+            return Some(Endpoint {
+                provider: provider.to_string(),
+                host,
+                port,
+            });
+        }
+    }
+    None
+}
+
+/// Parse a Pinggy endpoint (`tcp://<host>.pinggy.link:<port>` style lines).
+pub fn parse_pinggy_endpoint(text: &str) -> Option<Endpoint> {
+    parse_endpoint(text, PINGGY.name)
+}
+
+/// Parse a Serveo endpoint (`<host>.serveo.net:<port>` style lines).
+pub fn parse_serveo_endpoint(text: &str) -> Option<Endpoint> {
+    parse_endpoint(text, SERVEO.name)
+}
+
+fn parse_with(provider: &Provider, text: &str) -> Option<Endpoint> {
+    parse_endpoint(text, provider.name)
+}
+
+/// Tail of tunnel-client output for error messages (control chars removed).
+fn output_tail(text: &str, max: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.len() > max {
+        let cut = trimmed.len() - max;
+        let mut idx = cut;
+        while idx < trimmed.len() && !trimmed.is_char_boundary(idx) {
+            idx += 1;
+        }
+        trimmed[idx..].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn spawn_reader<R>(reader: R, tx: mpsc::UnboundedSender<String>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    let mut reader = reader;
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1024];
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if tx.send(chunk).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Start a public tunnel from `local_port` on this host to the internet.
+///
+/// `key` identifies the tunnel (usually the VPS id) so an existing tunnel
+/// for the same VPS is replaced. Providers are tried in order: Pinggy, then
+/// Serveo. The returned endpoint must only go to the owner (DM).
+pub async fn start_tunnel(key: &str, local_port: u16, guest_port: u16) -> Result<Endpoint> {
+    stop_tunnel(key).await;
+    let mut last_error = String::new();
+    for provider in [&PINGGY, &SERVEO] {
+        match start_with(provider, key, local_port, guest_port).await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(e) => last_error = e.to_string(),
+        }
+    }
+    Err(AuralixError::runtime(format!(
+        "could not open a public tunnel (Pinggy and fallback failed): {last_error}"
+    )))
+}
+
+async fn start_with(
+    provider: &Provider,
+    key: &str,
+    local_port: u16,
+    guest_port: u16,
+) -> Result<Endpoint> {
+    let mut command = tokio::process::Command::new("ssh");
+    command
+        .args(ssh_args(provider.name, local_port))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|e| {
+        AuralixError::runtime(format!(
+            "failed to start {} tunnel client: {e}",
+            provider.name
+        ))
+    })?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+        let _ = child.kill().await;
+        return Err(AuralixError::runtime(format!(
+            "{} tunnel client produced no output stream",
+            provider.name
+        )));
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    spawn_reader(stdout, tx.clone());
+    spawn_reader(stderr, tx);
+
+    let child = std::sync::Arc::new(tokio::sync::Mutex::new(child));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(provider.timeout_secs);
+    let mut buffer = String::new();
+    let mut found: Option<Endpoint> = None;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        match tokio::time::timeout(deadline - now, rx.recv()).await {
+            Ok(Some(chunk)) => {
+                buffer.push_str(&chunk);
+                if buffer.len() > 8192 {
+                    let mut idx = buffer.len() - 4096;
+                    while idx < buffer.len() && !buffer.is_char_boundary(idx) {
+                        idx += 1;
+                    }
+                    buffer.drain(..idx);
+                }
+                if let Some(endpoint) = parse_with(provider, &buffer) {
+                    found = Some(endpoint);
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+
+    match found {
+        Some(endpoint) => {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let started_at = chrono::Utc::now().timestamp();
+            {
+                let mut reg = lock_registry();
+                reg.insert(
+                    key.to_string(),
+                    TunnelRecord {
+                        id,
+                        provider: provider.name.to_string(),
+                        guest_port,
+                        started_at,
+                        child: std::sync::Arc::clone(&child),
+                    },
+                );
+            }
+            let key_owned = key.to_string();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(TUNNEL_TTL_SECS), async {
+                    while rx.recv().await.is_some() {}
+                })
+                .await;
+                {
+                    let mut guard = child.lock().await;
+                    let _ = guard.kill().await;
+                    let _ = guard.wait().await;
+                }
+                let mut reg = lock_registry();
+                let is_current = reg.get(&key_owned).is_some_and(|r| r.id == id);
+                if is_current {
+                    reg.remove(&key_owned);
+                }
+            });
+            Ok(endpoint)
+        }
+        None => {
+            {
+                let mut guard = child.lock().await;
+                let _ = guard.kill().await;
+                let _ = guard.wait().await;
+            }
+            let tail = output_tail(&buffer, 200);
+            Err(AuralixError::runtime(if tail.is_empty() {
+                format!(
+                    "{} did not return a public address within {}s (edge unreachable from this host?)",
+                    provider.name, provider.timeout_secs
+                )
+            } else {
+                format!("{}: {tail}", provider.name)
+            }))
+        }
+    }
+}
+
+/// Stop the tunnel registered under `key`, if any.
+pub async fn stop_tunnel(key: &str) {
+    let record = {
+        let mut reg = lock_registry();
+        reg.remove(key)
+    };
+    if let Some(record) = record {
+        let mut guard = record.child.lock().await;
+        let _ = guard.kill().await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), guard.wait()).await;
+    }
+}
+
+/// Non-secret metadata for an active tunnel.
+pub fn active_tunnel(key: &str) -> Option<TunnelInfo> {
+    let reg = lock_registry();
+    reg.get(key).map(|r| TunnelInfo {
+        provider: r.provider.clone(),
+        guest_port: r.guest_port,
+        started_at: r.started_at,
+    })
+}
+
+/// Number of tunnels currently tracked by this process.
+pub fn active_count() -> usize {
+    lock_registry().len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn args_with_token() {
-        let args = tunnel_args("/usr/bin/pinggy", 8080, "tok-123");
-        assert_eq!(
-            args,
-            vec!["/usr/bin/pinggy", "-t", "tok-123", "tcp", "-p", "8080"]
-        );
+    fn pinggy_args_target_free_tcp_endpoint() {
+        let args = ssh_args("Pinggy", 22022);
+        assert!(args.contains(&"-T".to_string()));
+        assert!(args.contains(&"0:127.0.0.1:22022".to_string()));
+        assert!(args.contains(&"tcp@free.pinggy.io".to_string()));
+        assert!(args.iter().any(|a| a == "-p"));
+        // No shell string is ever built: the destination is a bare argv entry.
+        assert_eq!(args.last().map(String::as_str), Some("tcp@free.pinggy.io"));
     }
 
     #[test]
-    fn args_free() {
-        let args = tunnel_args("pinggy", 22, "");
-        assert_eq!(args, vec!["pinggy", "tcp", "-p", "22"]);
+    fn serveo_args_have_no_server_port() {
+        let args = ssh_args("Serveo", 22022);
+        assert_eq!(args.last().map(String::as_str), Some("serveo.net"));
+        assert!(!args.iter().any(|a| a == "-p"));
+    }
+
+    #[test]
+    fn parses_pinggy_tcp_url_lines() {
+        let text = "Welcome to Pinggy!\ntcp://abc123.a.pinggy.link:40527\nready\n";
+        let ep = parse_pinggy_endpoint(text).expect("pinggy endpoint");
+        assert_eq!(ep.host, "abc123.a.pinggy.link");
+        assert_eq!(ep.port, 40527);
+        assert_eq!(ep.provider, "Pinggy");
+        assert_eq!(ep.to_string(), "abc123.a.pinggy.link:40527");
+    }
+
+    #[test]
+    fn parses_bare_pinggy_host_port() {
+        let ep = parse_pinggy_endpoint("connect to xyz.pinggy.link:12345 now").expect("endpoint");
+        assert_eq!(ep.host, "xyz.pinggy.link");
+        assert_eq!(ep.port, 12345);
+    }
+
+    #[test]
+    fn parses_serveo_lines() {
+        let text = "Forwarding TCP traffic from foo.serveo.net:18443";
+        let ep = parse_serveo_endpoint(text).expect("serveo endpoint");
+        assert_eq!(ep.host, "foo.serveo.net");
+        assert_eq!(ep.port, 18443);
+        assert!(parse_serveo_endpoint("serveo.net is great").is_none());
+    }
+
+    #[test]
+    fn ignores_unrelated_output() {
+        assert!(parse_pinggy_endpoint("connecting to free.pinggy.io port 443").is_none());
+        assert!(parse_pinggy_endpoint("tcp://localhost:22").is_none());
+        assert!(parse_pinggy_endpoint("").is_none());
+        assert!(parse_pinggy_endpoint("host.pinggy.link:notaport").is_none());
     }
 
     #[test]
     fn status_shape() {
-        let s = status("pinggy", true, 0);
-        assert!(s.binary.is_empty() || s.binary == "pinggy");
+        let s = status("ssh", true, 0);
+        assert_eq!(s.binary, "ssh");
+        assert!(s.enabled);
+    }
+
+    #[test]
+    fn output_tail_flattens_controls() {
+        let tail = output_tail("\u{1b}[31mhello\nworld", 100);
+        assert_eq!(tail, "[31mhello world");
+        let long = output_tail(&"x".repeat(500), 50);
+        assert_eq!(long.len(), 50);
     }
 }

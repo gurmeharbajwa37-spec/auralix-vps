@@ -26,11 +26,13 @@
 
 ## Process execution
 
-External programs (`lxc`, `incus`, `pinggy`, `cloudflared`, guest `sh`) are executed via
-`tokio::process::Command` with argument vectors, hard timeouts, captured stdout/stderr and
-`kill_on_drop`. No shell strings are built from user input: guest scripts use `sh -c` with
-positional parameters (`"$1"`) or stdin (passwords via `chpasswd`, keys via `cat`), so
-user-controlled values never become shell syntax.
+External programs (`lxc`, `incus`, `ssh` (Pinggy/Serveo tunnels), `cloudflared`, guest `sh`)
+are executed via `tokio::process::Command` with argument vectors, hard timeouts, captured
+stdout/stderr and `kill_on_drop`. No shell strings are built from user input: guest scripts
+use `sh -c` with positional parameters (`"$1"`) or stdin (passwords via `chpasswd`, keys via
+`cat`), so user-controlled values never become shell syntax. Public tunnel endpoints
+(Pinggy/Serveo `host:port`) and SSH passwords are secrets: they are delivered by DM only
+and never written to channel cards, audit details, or logs.
 
 ## Remote node agents
 

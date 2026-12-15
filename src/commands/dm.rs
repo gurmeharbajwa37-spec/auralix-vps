@@ -82,6 +82,40 @@ pub async fn clear_parked(ctx_data: &crate::commands::Data, token: &str) -> Resu
     ctx_data.db.kv_clear(&format!("dm-pending:{token}")).await
 }
 
+/// Compose the DM body for a public tunnel endpoint. For SSH (guest port 22
+/// with a root password) the body is ready to paste into Termius; otherwise
+/// it describes the forwarded guest port generically. The endpoint itself
+/// is sensitive: callers must only deliver this via DM (`deliver_secret` /
+/// `dm_or_park`), never on a channel card.
+pub fn tunnel_dm_body(
+    vps_name: &str,
+    endpoint: &str,
+    provider: &str,
+    guest_port: u16,
+    password: Option<&str>,
+) -> String {
+    let (host_only, port_only) = endpoint
+        .rsplit_once(':')
+        .map(|(h, p)| (h.to_string(), p.to_string()))
+        .unwrap_or_else(|| (endpoint.to_string(), "22".to_string()));
+    match (guest_port, password) {
+        (22, Some(password)) => format!(
+            "**{vps_name}** is now reachable from anywhere through a {provider} tunnel — connect with Termius:\n\n\
+             1. Open Termius and create a **New Host**.\n\
+             2. **Address:** `{host_only}`\n\
+             3. **Port:** `{port_only}`\n\
+             4. **Username:** `root`\n\
+             5. **Password:** `{password}`\n\n\
+             Or from any SSH client: `ssh -p {port_only} root@{host_only}`\n\n\
+             Keep this address private — anyone who has it can reach your server's SSH login (the password is still required). The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name}` or the **Pinggy** manage button for a fresh address."
+        ),
+        _ => format!(
+            "**{vps_name}** port {guest_port} is now public through {provider}:\n\n`{endpoint}`\n\n\
+             Connect your client/tool to that host and port. Keep the address private — anyone who has it can reach this service. The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name} {guest_port}` for a fresh address."
+        ),
+    }
+}
+
 /// Testable helper: decide whether a secret may be sent to a channel. It may
 /// never be sent — this documents the invariant with a named function.
 pub fn may_post_secret_in_channel() -> bool {
@@ -92,6 +126,24 @@ pub fn may_post_secret_in_channel() -> bool {
 mod tests {
     use super::*;
     use chrono::Utc;
+
+    #[test]
+    fn tunnel_dm_body_has_termius_fields() {
+        let ssh = tunnel_dm_body(
+            "web-1",
+            "abc.pinggy.link:40527",
+            "Pinggy",
+            22,
+            Some("pw-123"),
+        );
+        assert!(ssh.contains("abc.pinggy.link"));
+        assert!(ssh.contains("40527"));
+        assert!(ssh.contains("root"));
+        assert!(ssh.contains("ssh -p 40527 root@abc.pinggy.link"));
+        let generic = tunnel_dm_body("web-1", "x.pinggy.link:9000", "Pinggy", 3000, None);
+        assert!(generic.contains("port 3000"));
+        assert!(generic.contains("x.pinggy.link:9000"));
+    }
 
     #[test]
     fn secrets_never_go_to_channels() {

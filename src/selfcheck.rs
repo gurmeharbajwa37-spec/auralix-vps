@@ -165,10 +165,10 @@ pub async fn run(data: &Data) -> Report {
 
     // 4. Network mode validity: runtime kind matches config (always true here,
     //    but the tunnel binaries are advisory).
-    if data.config.pinggy_enabled && !crate::network::pinggy::binary_available("pinggy") {
+    if data.config.pinggy_enabled && !crate::network::pinggy::binary_available("ssh") {
         checks.push(CheckResult::warn(
             "tunnels",
-            "pinggy enabled but binary missing — tunnel commands will fail",
+            "pinggy enabled but the ssh client is missing — tunnel commands will fail (install openssh-client)",
         ));
     } else if data.config.cloudflared_enabled
         && !crate::network::cloudflare::binary_available("cloudflared")

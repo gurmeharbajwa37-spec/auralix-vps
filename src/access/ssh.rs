@@ -83,6 +83,61 @@ pub fn ssh_port(vps: &Vps) -> u16 {
     vps.port.unwrap_or(22)
 }
 
+/// Guest-side setup script: install OpenSSH when missing, generate host
+/// keys, allow root password login, (re)start sshd, print READY iff port 22
+/// is listening. Runs inside the guest via the runtime exec argv vector.
+const SSH_SETUP_SCRIPT: &str = r#"
+if command -v sshd >/dev/null 2>&1 || [ -x /usr/sbin/sshd ]; then
+  echo present
+elif command -v apt-get >/dev/null 2>&1; then
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
+elif command -v apk >/dev/null 2>&1; then
+  apk add --no-cache openssh
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y openssh-server
+elif command -v yum >/dev/null 2>&1; then
+  yum install -y openssh-server
+elif command -v pacman >/dev/null 2>&1; then
+  pacman -Sy --noconfirm openssh
+fi
+mkdir -p /etc/ssh /run/sshd /var/run/sshd 2>/dev/null || true
+[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1 || true
+printf 'PermitRootLogin yes\nPasswordAuthentication yes\nPubkeyAuthentication yes\n' > /etc/ssh/sshd_config.d/99-auralix.conf 2>/dev/null || true
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
+fi
+if command -v rc-service >/dev/null 2>&1; then
+  rc-service sshd restart 2>/dev/null || rc-service sshd start 2>/dev/null || true
+fi
+service ssh restart 2>/dev/null || service sshd restart 2>/dev/null || true
+ss -tln 2>/dev/null | grep -q ':22 ' || /usr/sbin/sshd 2>/dev/null || sshd 2>/dev/null || true
+if ss -tln 2>/dev/null | grep -q ':22 ' || netstat -tln 2>/dev/null | grep -q ':22 '; then
+  echo READY
+else
+  echo NOTREADY
+fi
+"#;
+
+/// Make sure an SSH server is installed, configured for root password login
+/// and listening inside the guest (required for Termius/Pinggy). Idempotent.
+pub async fn ensure_ssh_server(runtime: &dyn crate::runtime::VmRuntime, vps: &Vps) -> Result<()> {
+    if runtime.kind() == crate::config::RuntimeKind::Mock {
+        return Ok(());
+    }
+    let out = runtime
+        .exec(&vps.name, &["sh", "-c", SSH_SETUP_SCRIPT])
+        .await?;
+    if out.stdout.contains("READY") {
+        Ok(())
+    } else {
+        Err(crate::errors::AuralixError::runtime(format!(
+            "SSH server is not listening inside {} after setup: {}",
+            vps.name,
+            out.tail(300)
+        )))
+    }
+}
+
 /// Fingerprint of a key line: derive a stable pseudo-fingerprint without
 /// external crypto deps by hashing the base64 body (FNV-1a 64).
 pub fn fingerprint_of(key: &str) -> String {
@@ -151,6 +206,26 @@ mod tests {
         assert_eq!(keys[0].fingerprint, fp);
         assert!(remove_key(&p, "vps-1", &fp).await.unwrap());
         assert!(list_keys(&p, "vps-1").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ensure_ssh_server_is_noop_for_mock() {
+        use crate::runtime::mock::MockRuntime;
+        use crate::runtime::VmRuntime;
+        let rt = MockRuntime::new();
+        rt.create(&crate::runtime::VmSpec {
+            name: "web-1".into(),
+            image: "i".into(),
+            os: "debian".into(),
+            cpu: 1,
+            memory_mb: 512,
+            disk_gb: 10,
+            kvm: false,
+            node: "local".into(),
+        })
+        .await
+        .unwrap();
+        ensure_ssh_server(&rt, &vps()).await.unwrap();
     }
 
     #[test]

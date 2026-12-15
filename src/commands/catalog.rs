@@ -490,11 +490,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "pinggy",
         aliases: &[],
-        usage: "pinggy <name> <port>",
-        example: "pinggy web-1 3000",
+        usage: "pinggy <name> [port]",
+        example: "pinggy web-1",
         category: "access",
         permission: Permission::VpsUser,
-        description: "Open a Pinggy tunnel to a port",
+        description: "Open a public Pinggy tunnel (SSH for Termius by default; address by DM)",
     },
     CommandInfo {
         name: "reconnect-pinggy",

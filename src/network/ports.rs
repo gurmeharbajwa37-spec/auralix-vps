@@ -61,6 +61,99 @@ pub async fn add_port(
     Ok(map)
 }
 
+fn forward_key(vps_id: &str, guest_port: u16) -> String {
+    format!("pinggy-fwd:{vps_id}:{guest_port}")
+}
+
+async fn kv_get(pool: &SqlitePool, key: &str) -> Option<String> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM keyvals WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()?;
+    row.map(|r| r.0)
+}
+
+async fn kv_set(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO keyvals (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(chrono::Utc::now().timestamp())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Ensure a host→guest TCP forward exists for tunnel use (e.g. Termius SSH:
+/// a free high host port mapped to guest port 22, which same-number user
+/// port forwarding cannot reach). The chosen host port is remembered in
+/// keyvals so later tunnel starts reuse the same forward.
+pub async fn ensure_tunnel_forward(
+    pool: &SqlitePool,
+    runtime: &dyn VmRuntime,
+    vps_id: &str,
+    instance_name: &str,
+    guest_port: u16,
+) -> Result<crate::runtime::PortMap> {
+    let key = forward_key(vps_id, guest_port);
+    if let Some(saved) = kv_get(pool, &key).await {
+        if let Ok(host_port) = saved.trim().parse::<u16>() {
+            if let Ok(list) = runtime.port_list(instance_name).await {
+                if let Some(map) = list.iter().find(|m| {
+                    m.host_port == host_port && m.guest_port == guest_port && m.protocol == "tcp"
+                }) {
+                    return Ok(map.clone());
+                }
+            }
+            // Stale record: clear the device best-effort, then realloc below.
+            let _ = runtime.port_remove(instance_name, host_port, "tcp").await;
+        }
+    }
+    let mut last_error = String::new();
+    for candidate in 20000u16..60000 {
+        let Ok(_listener) = std::net::TcpListener::bind(("0.0.0.0", candidate)) else {
+            continue;
+        };
+        match runtime
+            .port_add(instance_name, candidate, guest_port, "tcp")
+            .await
+        {
+            Ok(map) => {
+                kv_set(pool, &key, &candidate.to_string()).await?;
+                return Ok(map);
+            }
+            Err(e) => last_error = e.to_string(),
+        }
+    }
+    Err(AuralixError::runtime(format!(
+        "could not allocate a host port for guest port {guest_port}: {last_error}"
+    )))
+}
+
+/// Remove the tunnel forward previously created for a guest port.
+pub async fn remove_tunnel_forward(
+    pool: &SqlitePool,
+    runtime: &dyn VmRuntime,
+    vps_id: &str,
+    instance_name: &str,
+    guest_port: u16,
+) -> Result<()> {
+    let key = forward_key(vps_id, guest_port);
+    if let Some(saved) = kv_get(pool, &key).await {
+        if let Ok(host_port) = saved.trim().parse::<u16>() {
+            let _ = runtime.port_remove(instance_name, host_port, "tcp").await;
+        }
+    }
+    sqlx::query("DELETE FROM keyvals WHERE key = ?")
+        .bind(&key)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Remove a port forward (runtime device + DB row).
 pub async fn remove_port(
     pool: &SqlitePool,
@@ -176,6 +269,32 @@ mod tests {
             .await
             .unwrap();
         assert!(list_ports(&p, "vps-1").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tunnel_forward_allocates_and_reuses() {
+        let p = pool().await;
+        let rt = runtime();
+        make_instance(&rt).await;
+        let map = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+            .await
+            .unwrap();
+        assert_eq!(map.guest_port, 22);
+        assert!(map.host_port >= 20000);
+        // Reused on the second call.
+        let again = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+            .await
+            .unwrap();
+        assert_eq!(again.host_port, map.host_port);
+        // Removal clears the runtime device and the remembered port.
+        remove_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+            .await
+            .unwrap();
+        assert!(rt.port_list("web-1").await.unwrap().is_empty());
+        let fresh = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+            .await
+            .unwrap();
+        assert_eq!(fresh.guest_port, 22);
     }
 
     #[test]

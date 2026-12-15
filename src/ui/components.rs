@@ -301,10 +301,12 @@ pub fn manage_pinggy_select(vps_id: &str, ports: &[(u16, String)]) -> serenity::
         .iter()
         .take(25)
         .map(|(port, protocol)| {
-            serenity::CreateSelectMenuOption::new(
-                format!("Port {port}/{protocol}"),
-                format!("{port}/{protocol}"),
-            )
+            let label = if *port == 22 && protocol == "tcp" {
+                "SSH (port 22) — Termius".to_string()
+            } else {
+                format!("Port {port}/{protocol}")
+            };
+            serenity::CreateSelectMenuOption::new(label, format!("{port}/{protocol}"))
         })
         .collect();
     serenity::CreateActionRow::SelectMenu(

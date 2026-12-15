@@ -111,8 +111,8 @@ pub async fn create_vps_on(
     );
     repo::insert(db.pool(), &vps).await?;
 
-    progress("queued", 10.0);
-    progress("preparing", 25.0);
+    progress("Queued \u{2014} waiting to start", 10.0);
+    progress("Preparing your instance", 25.0);
 
     let spec = VmSpec {
         name: vps.name.clone(),
@@ -128,7 +128,7 @@ pub async fn create_vps_on(
     let created = match runtime.create(&spec).await {
         Ok(created) => created,
         Err(e) => {
-            progress("failed", 100.0);
+            progress("Failed \u{2014} rolling back", 100.0);
             // Roll back the draft row: the instance does not exist, and
             // leaving the row behind would squat the name in `creating`
             // state forever.
@@ -138,19 +138,25 @@ pub async fn create_vps_on(
             return Err(e);
         }
     };
-    progress("creating", 60.0);
+    progress(
+        "Creating your instance \u{2014} downloading the OS image (the slow part)",
+        60.0,
+    );
 
     let ip = runtime
         .wait_ip(&vps.name, Duration::from_secs(45))
         .await
         .ok();
-    progress("configuring", 80.0);
+    progress(
+        "Configuring resources and waiting for the network address",
+        80.0,
+    );
 
     repo::set_status(db.pool(), &vps.id, "running").await?;
     if let Some(ip) = &ip {
         repo::set_address(db.pool(), &vps.id, ip, None).await?;
     }
-    progress("done", 100.0);
+    progress("Created \u{2014} finishing access setup", 100.0);
 
     let mut vps = vps;
     vps.status = "running".into();
@@ -643,7 +649,10 @@ mod tests {
         .unwrap();
         assert_eq!(vps.status, "running");
         assert!(vps.ip.is_some());
-        assert!(stages.lock().iter().any(|(s, _)| s == "done"));
+        assert!(stages
+            .lock()
+            .iter()
+            .any(|(s, _)| s.starts_with("Created \u{2014}")));
 
         let fetched = repo::get(db.pool(), "web-1").await.unwrap().unwrap();
         assert_eq!(fetched.id, vps.id);

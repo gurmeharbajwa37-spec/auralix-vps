@@ -619,12 +619,12 @@ pub async fn network_test(ctx: Context<'_>, name: Option<String>) -> Result<(), 
     let rt = data.runtimes.for_node(&row.node)?;
     let handle = send_card(
         ctx,
-        ui::progress(
+        ui::busy(
             "monitoring",
             brand,
-            &format!("Network test \u{2022} {name}"),
-            "probing",
-            40.0,
+            "\u{1F310} Testing connectivity\u{2026}",
+            &format!("Probing outbound internet access from inside **{name}**."),
+            "about 5\u{2013}10 seconds",
         ),
     )
     .await?;

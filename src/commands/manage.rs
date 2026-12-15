@@ -474,8 +474,16 @@ pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
             .await;
         return Ok(());
     }
+    ctx.begin_private(ui::busy(
+        "manage",
+        &ctx.data.config.brand,
+        "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
+        &format!("Loading the live status of **{}**.", vps_row.name),
+        "a few seconds",
+    ))
+    .await;
     let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-    ctx.respond_private(panel_card(&ctx.data, &actor, &live, missing))
+    ctx.edit_private(panel_card(&ctx.data, &actor, &live, missing))
         .await;
     Ok(())
 }
@@ -498,21 +506,50 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
 
     match action {
         "refresh" => {
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F504} Refreshing panel\u{2026}",
+                &format!("Fetching live metrics for **{}**.", vps_row.name),
+                "a few seconds",
+            ))
+            .await;
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-            ctx.respond_private(panel_card(&ctx.data, &actor, &live, missing))
+            ctx.edit_private(panel_card(&ctx.data, &actor, &live, missing))
                 .await;
         }
         "start" | "stop" | "restart" => {
-            let (lifecycle, label, verb) = match action {
-                "start" => (vps::LifecycleAction::Start, "manage-start", "Start"),
+            let (lifecycle, label, verb, busy_title, lifecycle_desc) = match action {
+                "start" => (
+                    vps::LifecycleAction::Start,
+                    "manage-start",
+                    "Start",
+                    "\u{25B6}\u{FE0F} Starting\u{2026}",
+                    "Powering on and waiting for the instance to report running.",
+                ),
                 "stop" => (
                     vps::LifecycleAction::Stop { force: false },
                     "manage-stop",
                     "Stop",
+                    "\u{23F9}\u{FE0F} Stopping\u{2026}",
+                    "Shutting down gracefully and waiting for the instance to stop.",
                 ),
-                _ => (vps::LifecycleAction::Restart, "manage-restart", "Restart"),
+                _ => (
+                    vps::LifecycleAction::Restart,
+                    "manage-restart",
+                    "Restart",
+                    "\u{1F501} Restarting\u{2026}",
+                    "Restarting the instance and waiting for it to come back.",
+                ),
             };
-            ctx.defer_private().await;
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                busy_title,
+                &format!("**{}** \u{2014} {lifecycle_desc}", vps_row.name),
+                "about 5\u{2013}20 seconds",
+            ))
+            .await;
             match vps::lifecycle(&ctx.data.db, &ctx.data.runtimes, &vps_row, lifecycle).await {
                 Ok(updated) => {
                     audit(ctx, label, &updated.name, "").await;
@@ -603,7 +640,17 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .await;
                 return Ok(());
             }
-            ctx.defer_private().await;
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F4BF} Reinstalling\u{2026}",
+                &format!(
+                    "Erasing **{}** and installing a fresh **{}**. This card updates when the new system is ready; the new root password arrives by DM via **SSH**.",
+                    vps_row.name, image.label
+                ),
+                "about 1\u{2013}3 minutes",
+            ))
+            .await;
             match vps::reinstall(
                 &ctx.data.db,
                 &ctx.data.runtimes,
@@ -639,7 +686,17 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
         }
         "ssh" => {
-            ctx.defer_private().await;
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F511} Preparing SSH access\u{2026}",
+                &format!(
+                    "Making sure the SSH server is installed and running in **{}**, then sending your login details by DM.",
+                    vps_row.name
+                ),
+                "about 10\u{2013}30 seconds (longer the first time, while OpenSSH installs)",
+            ))
+            .await;
             ensure_ssh(ctx, &vps_row).await;
             let password = match crate::access::password::ensure_password(
                 ctx.data.db.pool(),
@@ -710,7 +767,17 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
         }
         "sshx" => {
-            ctx.defer_private().await;
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F310} Starting SSHX web terminal\u{2026}",
+                &format!(
+                    "Opening a live browser terminal in **{}**. The \u{1F510} link is sent to your DMs only.",
+                    vps_row.name
+                ),
+                "about 5\u{2013}15 seconds",
+            ))
+            .await;
             match crate::access::sshx::start_session(&vps_row).await {
                 Ok(url) => {
                     audit(
@@ -864,7 +931,30 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 ctx.refuse("Pinggy is disabled in config.").await;
                 return Ok(());
             }
-            ctx.defer_private().await;
+            let tunnel_estimate = if ctx.data.config.pinggy_proxy.is_some() {
+                "about 10\u{2013}35 seconds"
+            } else {
+                "about 5\u{2013}15 seconds"
+            };
+            let tunnel_desc = if port == 22 {
+                format!(
+                    "Setting up SSH in **{}** (if needed), forwarding it, then connecting to Pinggy to get your public Termius address. The address arrives by DM.",
+                    vps_row.name
+                )
+            } else {
+                format!(
+                    "Connecting to Pinggy to publish port **{port}** of **{}**. The public address arrives by DM.",
+                    vps_row.name
+                )
+            };
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F517} Connecting Pinggy tunnel\u{2026}",
+                &tunnel_desc,
+                tunnel_estimate,
+            ))
+            .await;
             match crate::commands::access::open_tunnel(&ctx.data, &vps_row, port).await {
                 Ok((endpoint, pw)) => {
                     audit(
@@ -944,6 +1034,14 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
         }
         "status" => {
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F4CA} Loading status\u{2026}",
+                &format!("Fetching live metrics for **{}**.", vps_row.name),
+                "a few seconds",
+            ))
+            .await;
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
             let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &live.id)
                 .await
@@ -987,9 +1085,17 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 &format!("\u{1F4CA} VPS status \u{2022} {}", live.name),
                 &desc,
             );
-            ctx.respond_private(card).await;
+            ctx.edit_private(card).await;
         }
         "health" => {
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F49A} Loading health\u{2026}",
+                &format!("Checking **{}** and scoring its health.", vps_row.name),
+                "a few seconds",
+            ))
+            .await;
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
             let score = live.health_score();
             let color = match score {
@@ -1025,7 +1131,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 &format!("\u{1F49A} Health \u{2022} {}", live.name),
                 &desc,
             );
-            ctx.respond_private(card).await;
+            ctx.edit_private(card).await;
         }
         "delete" => {
             if !is_admin {
@@ -1056,7 +1162,17 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .await;
                 return Ok(());
             }
-            ctx.defer_private().await;
+            ctx.begin_private(ui::busy(
+                "manage",
+                &ctx.data.config.brand,
+                "\u{1F5D1}\u{FE0F} Deleting\u{2026}",
+                &format!(
+                    "Destroying **{}** and all of its data permanently.",
+                    vps_row.name
+                ),
+                "about 5\u{2013}20 seconds",
+            ))
+            .await;
             match vps::delete(&ctx.data.db, &ctx.data.runtimes, &vps_row).await {
                 Ok(()) => {
                     audit(

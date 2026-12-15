@@ -107,12 +107,12 @@ pub async fn ping(ctx: Context<'_>) -> Result<(), Error> {
     let start = Instant::now();
     let reply = ctx
         .send(
-            ui::progress(
+            ui::busy(
                 "ping",
                 &ctx.data().config.brand,
-                "Ping",
-                "measuring\u{2026}",
-                50.0,
+                "\u{1F3D3} Measuring latency\u{2026}",
+                "Sending a round-trip test to Discord.",
+                "a few seconds",
             )
             .into_reply(),
         )

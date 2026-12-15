@@ -78,12 +78,33 @@ pub fn progress(section: &str, brand: &str, title: &str, stage: &str, pct: f64) 
     Card::new().embed(|_e| {
         base_embed(
             title,
-            format!("{} {stage}\n\n{bar}", icons::WORKING),
+            format!(
+                "{} {stage}\n\n{bar}\n\n-# This card updates itself as the job progresses.",
+                icons::WORKING
+            ),
             tokens::ACCENT,
             section,
             brand,
         )
     })
+}
+
+/// In-progress ("busy") card shown *before* a long operation starts, so the
+/// user always sees a message that matches what is actually happening —
+/// e.g. "🔗 Connecting Pinggy tunnel…" with an honest time estimate —
+/// instead of Discord's generic "bot is thinking…" or silence. Callers
+/// edit this same message with the final result card when done.
+pub fn busy(section: &str, brand: &str, title: &str, description: &str, estimate: &str) -> Card {
+    let starts_with_emoji = title.chars().next().is_some_and(|c| !c.is_ascii());
+    let display_title = if starts_with_emoji {
+        title.to_string()
+    } else {
+        format!("\u{23F3} {title}")
+    };
+    let desc = format!(
+        "{description}\n\n\u{23F1} **Estimated wait:** {estimate}\n-# Please keep this card open \u{2014} it updates itself when the step finishes. No need to press anything again."
+    );
+    Card::new().embed(|_e| base_embed(display_title, desc, tokens::ACCENT, section, brand))
 }
 
 /// Result card after a long operation completes.
@@ -332,6 +353,32 @@ mod tests {
         let card = vps_card(&sample_vps(), "Auralix VPS", 1_700_000_100);
         assert!(card.embed.is_some());
         assert!(!card.components.is_empty());
+    }
+
+    #[test]
+    fn busy_card_names_the_action_and_estimate() {
+        let card = busy(
+            "manage",
+            "Auralix VPS",
+            "\u{1F517} Connecting Pinggy tunnel\u{2026}",
+            "Opening the public tunnel.",
+            "about 10\u{2013}35 seconds",
+        );
+        let json = serde_json::to_string(&card.into_message()).unwrap_or_default();
+        assert!(json.contains("Connecting Pinggy tunnel"));
+        assert!(json.contains("Estimated wait"));
+        assert!(json.contains("10"));
+        // Plain titles get the hourglass prefix automatically.
+        let card = busy(
+            "vps",
+            "Auralix VPS",
+            "Starting web-1",
+            "Powering on.",
+            "a few seconds",
+        );
+        let json = serde_json::to_string(&card.into_message()).unwrap_or_default();
+        assert!(json.contains("Starting web-1"));
+        assert!(json.contains('\u{23F3}'));
     }
 
     #[test]

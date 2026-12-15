@@ -101,8 +101,40 @@ impl InteractionCtx {
         }
     }
 
+    /// Acknowledge with an ephemeral in-progress card (usually a
+    /// [`ui::busy`] card naming the action + estimate) instead of Discord's
+    /// generic "bot is thinking…" state. The final result replaces it via
+    /// [`Self::edit_private`] on this same response.
+    pub async fn begin_private(&self, card: ui::Card) {
+        let mut builder = serenity::CreateInteractionResponseMessage::new().ephemeral(true);
+        if let Some(c) = &card.content {
+            builder = builder.content(c.clone());
+        }
+        if let Some(e) = card.embed.clone() {
+            builder = builder.embed(e);
+        }
+        if !card.components.is_empty() {
+            builder = builder.components(card.components.clone());
+        }
+        let _ = self
+            .interaction
+            .create_response(
+                &self.serenity.http,
+                serenity::CreateInteractionResponse::Message(builder),
+            )
+            .await;
+    }
+
+    /// Acknowledge by replacing the source message with an in-progress card
+    /// (public equivalent of [`Self::begin_private`], e.g. the create-flow
+    /// deploy card that background edits then update in place).
+    pub async fn begin_public(&self, card: ui::Card) {
+        self.update_with(card).await;
+    }
+
     /// Defer with an ephemeral "thinking" state, then answer via
-    /// [`Self::followup_private`].
+    /// [`Self::followup_private`]. Prefer [`Self::begin_private`] with a
+    /// [`ui::busy`] card so the user sees what is actually happening.
     pub async fn defer_private(&self) {
         let builder = serenity::CreateInteractionResponse::Defer(
             serenity::CreateInteractionResponseMessage::new().ephemeral(true),
@@ -272,13 +304,12 @@ async fn create_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::R
 }
 
 async fn pagination(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
-    ctx.defer().await;
     let view = parts.get(2).copied().unwrap_or_default();
     let dir = parts.get(3).copied().unwrap_or("next");
     // Views are rebuilt from the message's stored embed description page
     // markers; the UI re-renders via the command modules' render helpers.
     let _ = (view, dir);
-    ctx.edit_message_with(ui::info(
+    ctx.update_with(ui::info(
         "help",
         &ctx.data.config.brand,
         "Pagination",
@@ -291,7 +322,46 @@ async fn pagination(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
 async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
     let action = parts.get(2).copied().unwrap_or_default();
     let vps_name = parts.get(3).copied().unwrap_or_default();
-    ctx.defer_private().await;
+    let (busy_title, busy_desc, busy_estimate) = match action {
+        "start" => (
+            "\u{25B6}\u{FE0F} Starting\u{2026}",
+            "Powering on and waiting for the instance to report running.",
+            "about 5\u{2013}20 seconds",
+        ),
+        "stop" => (
+            "\u{23F9}\u{FE0F} Stopping\u{2026}",
+            "Shutting down gracefully and waiting for the instance to stop.",
+            "about 5\u{2013}20 seconds",
+        ),
+        "restart" => (
+            "\u{1F501} Restarting\u{2026}",
+            "Restarting the instance and waiting for it to come back.",
+            "about 5\u{2013}20 seconds",
+        ),
+        "snapshot" => (
+            "\u{1F4F8} Creating snapshot\u{2026}",
+            "Capturing a point-in-time copy of the disk.",
+            "about 5\u{2013}30 seconds",
+        ),
+        "manage" => (
+            "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
+            "Loading live status and metrics.",
+            "a few seconds",
+        ),
+        _ => (
+            "\u{23F3} Working\u{2026}",
+            "Processing your request.",
+            "a few seconds",
+        ),
+    };
+    ctx.begin_private(ui::busy(
+        "vps",
+        &ctx.data.config.brand,
+        busy_title,
+        &format!("**{vps_name}** \u{2014} {busy_desc}"),
+        busy_estimate,
+    ))
+    .await;
 
     let Some(vps) = crate::vps::repo::get(ctx.data.db.pool(), vps_name).await? else {
         ctx.edit_private(ui::error(
@@ -374,7 +444,14 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
             }
         },
         _ => {
-            ctx.refuse("Unknown VPS action.").await;
+            ctx.edit_private(ui::error(
+                "vps",
+                &ctx.data.config.brand,
+                "Unknown VPS action",
+                "Press one of the buttons on the VPS card.",
+                "AUR-E-INT",
+            ))
+            .await;
         }
     }
     Ok(())
@@ -397,7 +474,25 @@ async fn dashboard_controls(ctx: &InteractionCtx, parts: &[&str]) -> crate::erro
         ctx.refuse("Only admins can control the dashboard.").await;
         return Ok(());
     }
-    ctx.defer().await;
+    let (busy_title, busy_desc) = if action == "stop" {
+        (
+            "\u{23F9}\u{FE0F} Stopping auto-refresh\u{2026}",
+            "Disabling the dashboard auto-refresh.",
+        )
+    } else {
+        (
+            "\u{1F504} Refreshing dashboard\u{2026}",
+            "Rebuilding the fleet snapshot.",
+        )
+    };
+    ctx.begin_public(ui::busy(
+        "monitoring",
+        &ctx.data.config.brand,
+        busy_title,
+        busy_desc,
+        "a few seconds",
+    ))
+    .await;
     if action == "stop" {
         ctx.edit_message_with(ui::info(
             "monitoring",
@@ -472,7 +567,31 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
 async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
     let action = parts.get(2).copied().unwrap_or_default();
     let arg = parts.get(3).copied().unwrap_or_default();
-    ctx.defer().await;
+    let (busy_title, busy_desc, busy_estimate) = match action {
+        "delete-vps" => (
+            "\u{1F5D1}\u{FE0F} Deleting\u{2026}",
+            format!("Destroying **{arg}** and all of its data permanently."),
+            "about 5\u{2013}20 seconds",
+        ),
+        "purge-inactive" => (
+            "\u{1F9F9} Purging expired VPS\u{2026}",
+            "Destroying every expired instance and its data.".to_string(),
+            "about 10\u{2013}30 seconds per VPS",
+        ),
+        _ => (
+            "\u{2699}\u{FE0F} Running confirmation\u{2026}",
+            "Applying the confirmed action.".to_string(),
+            "a few seconds",
+        ),
+    };
+    ctx.begin_public(ui::busy(
+        "vps",
+        &ctx.data.config.brand,
+        busy_title,
+        &busy_desc,
+        busy_estimate,
+    ))
+    .await;
     let data = &ctx.data;
 
     match action {
@@ -564,8 +683,7 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
 }
 
 async fn cancel_action(ctx: &InteractionCtx) -> crate::errors::Result<()> {
-    ctx.defer().await;
-    ctx.edit_message_with(ui::info(
+    ctx.update_with(ui::info(
         "ui",
         &ctx.data.config.brand,
         "Cancelled",

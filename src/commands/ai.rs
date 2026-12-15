@@ -125,6 +125,17 @@ pub async fn ai_fix(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
             return Ok(());
         }
     };
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "ai",
+            brand,
+            "\u{1F916} Diagnosing\u{2026}",
+            &format!("Reading live metrics for **{name}** and applying any safe automatic fixes."),
+            "about 5\u{2013}20 seconds (plus startup time if a fix starts the VPS)",
+        ),
+    )
+    .await?;
     let m = match data.runtimes.for_node(&row.node) {
         Ok(rt) => rt.metrics(&row.name).await.unwrap_or_default(),
         Err(_) => crate::runtime::VmMetrics::default(),
@@ -147,24 +158,26 @@ pub async fn ai_fix(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
         }
     }
     if applied.is_empty() {
-        send_card(
-            ctx,
-            ui::info(
-                "ai",
-                brand,
-                "No safe fixes",
-                &format!(
-                    "Found {} finding(s), none are auto-healable. Manual suggestions:\n{}",
-                    findings.len(),
-                    findings
-                        .iter()
-                        .map(|f| f.suggestion.clone())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            ),
-        )
-        .await?;
+        handle
+            .edit(
+                ctx,
+                ui::info(
+                    "ai",
+                    brand,
+                    "No safe fixes",
+                    &format!(
+                        "Found {} finding(s), none are auto-healable. Manual suggestions:\n{}",
+                        findings.len(),
+                        findings
+                            .iter()
+                            .map(|f| f.suggestion.clone())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                )
+                .into_reply(),
+            )
+            .await?;
     } else {
         crate::security::audit::record(
             &data.db,
@@ -176,11 +189,12 @@ pub async fn ai_fix(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
             &applied.join(", "),
         )
         .await;
-        send_card(
-            ctx,
-            ui::success("ai", brand, "Fixes applied", &applied.join("\n")),
-        )
-        .await?;
+        handle
+            .edit(
+                ctx,
+                ui::success("ai", brand, "Fixes applied", &applied.join("\n")).into_reply(),
+            )
+            .await?;
     }
     Ok(())
 }
@@ -307,6 +321,18 @@ pub async fn ai_fleet(ctx: Context<'_>) -> Result<(), Error> {
     let data = ctx.data();
     let brand = &data.config.brand;
     let rows = repo::list_all(data.db.pool()).await.unwrap_or_default();
+    let fleet_count = rows.len();
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "ai",
+            brand,
+            "\u{1F916} Auditing fleet\u{2026}",
+            &format!("Reading live metrics for all {fleet_count} VPS and scoring fleet health."),
+            "about 1 second per VPS",
+        ),
+    )
+    .await?;
     let mut total_score = 0u64;
     let mut findings = Vec::new();
     for row in &rows {
@@ -334,7 +360,12 @@ pub async fn ai_fleet(ctx: Context<'_>) -> Result<(), Error> {
             "rule-based only (no API key configured)".to_string()
         }
     );
-    send_card(ctx, ui::info("ai", brand, "AI fleet report", &body)).await?;
+    handle
+        .edit(
+            ctx,
+            ui::info("ai", brand, "AI fleet report", &body).into_reply(),
+        )
+        .await?;
     Ok(())
 }
 

@@ -282,9 +282,24 @@ pub async fn handle_os(ctx: &InteractionCtx, token: &str) -> AResult<()> {
     }
     flow.save(&ctx.data.db, token).await?;
 
-    // Acknowledge within Discord's 3s window, then deploy in a task so the
-    // component collector keeps serving other users.
-    ctx.defer().await;
+    // Acknowledge within Discord's 3s window with a deploy card that names
+    // the job + estimate (not Discord's generic "thinking…"), then deploy
+    // in a task so the component collector keeps serving other users. The
+    // background editor below keeps updating this same message by stage.
+    ctx.begin_public(ui::busy(
+        "create",
+        &ctx.data.config.brand,
+        "\u{1F680} Deploying your VPS\u{2026}",
+        &format!(
+            "Creating **{}** ({}) on node **{}** \u{2014} {}. Progress updates here as each stage finishes, and the \u{1F510} login details arrive by DM when it is ready.",
+            flow.name,
+            flow.image.as_deref().unwrap_or("selected image"),
+            flow.node.as_deref().unwrap_or("local"),
+            flow.summary()
+        ),
+        "about 30\u{2013}90 seconds (first image download can take longer)",
+    ))
+    .await;
     let http = ctx.serenity.http.clone();
     let data = ctx.data.clone();
     let channel_id = ctx.interaction.channel_id;
@@ -416,7 +431,7 @@ async fn run_deploy(
     flow: CreateFlow,
 ) {
     let brand = data.config.brand.clone();
-    let title = format!("Deploying {}", flow.name);
+    let title = format!("\u{1F680} Deploying {}", flow.name);
 
     // Persist the job first so `&deploy-status` can track it.
     let job_id = match jobs::enqueue(
@@ -471,7 +486,13 @@ async fn run_deploy(
             }
         })
     };
-    let _ = tx.send(ui::progress("create", &brand, &title, "queued", 10.0));
+    let _ = tx.send(ui::progress(
+        "create",
+        &brand,
+        &title,
+        "Queued \u{2014} waiting to start",
+        10.0,
+    ));
 
     let progress: crate::vps::ProgressFn = {
         let tx = tx.clone();
@@ -533,7 +554,7 @@ async fn run_deploy(
         "create",
         &brand,
         &title,
-        "configuring access",
+        "Setting the root password and starting SSH access",
         85.0,
     ));
 

@@ -324,6 +324,17 @@ pub async fn suspend_vps(
     let why = reason.unwrap_or_else(|| "no reason given".into());
     match repo::get(data.db.pool(), &name).await? {
         Some(row) => {
+            let handle = send_card(
+                ctx,
+                ui::busy(
+                    "vps",
+                    brand,
+                    "\u{26D4} Suspending\u{2026}",
+                    &format!("Stopping **{name}** and marking it suspended."),
+                    "about 5\u{2013}20 seconds",
+                ),
+            )
+            .await?;
             let mut updated = row.clone();
             let res = vps::lifecycle(
                 &data.db,
@@ -348,16 +359,18 @@ pub async fn suspend_vps(
                 &why,
             )
             .await;
-            send_card(
-                ctx,
-                ui::success(
-                    "vps",
-                    brand,
-                    "VPS suspended",
-                    &format!("**{name}** stopped and marked suspended.\nReason: {why}"),
-                ),
-            )
-            .await?;
+            handle
+                .edit(
+                    ctx,
+                    ui::success(
+                        "vps",
+                        brand,
+                        "VPS suspended",
+                        &format!("**{name}** stopped and marked suspended.\nReason: {why}"),
+                    )
+                    .into_reply(),
+                )
+                .await?;
         }
         None => {
             send_card(
@@ -390,35 +403,50 @@ pub async fn unsuspend_vps(ctx: Context<'_>, name: Option<String>) -> Result<(),
     };
     match repo::get(data.db.pool(), &name).await? {
         Some(row) => {
+            let handle = send_card(
+                ctx,
+                ui::busy(
+                    "vps",
+                    brand,
+                    "\u{25B6}\u{FE0F} Resuming\u{2026}",
+                    &format!("Clearing the suspension on **{name}** and starting it."),
+                    "about 5\u{2013}20 seconds",
+                ),
+            )
+            .await?;
             let res =
                 vps::lifecycle(&data.db, &data.runtimes, &row, vps::LifecycleAction::Start).await;
             repo::set_suspended(data.db.pool(), &row.id, false).await?;
             vps::log_suspension(&data.db, &row, ctx.author().id.get(), "unsuspend", "").await?;
             match res {
                 Ok(_) => {
-                    send_card(
-                        ctx,
-                        ui::success(
-                            "vps",
-                            brand,
-                            "VPS resumed",
-                            &format!("**{name}** is running again."),
-                        ),
-                    )
-                    .await?;
+                    handle
+                        .edit(
+                            ctx,
+                            ui::success(
+                                "vps",
+                                brand,
+                                "VPS resumed",
+                                &format!("**{name}** is running again."),
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
                 }
                 Err(e) => {
-                    send_card(
-                        ctx,
-                        ui::error(
-                            "vps",
-                            brand,
-                            &e.to_string(),
-                            "The runtime may need attention; try again.",
-                            "AUR-E-RTM",
-                        ),
-                    )
-                    .await?;
+                    handle
+                        .edit(
+                            ctx,
+                            ui::error(
+                                "vps",
+                                brand,
+                                &e.to_string(),
+                                "The runtime may need attention; try again.",
+                                "AUR-E-RTM",
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
                 }
             }
         }
@@ -516,6 +544,18 @@ pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(
         return Ok(());
     }
     let rows = repo::list_all(data.db.pool()).await?;
+    let running = rows.iter().filter(|r| r.status == "running").count();
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "vps",
+            brand,
+            "\u{23F9}\u{FE0F} Stopping fleet\u{2026}",
+            &format!("Stopping all {running} running VPS fleet-wide."),
+            "about 5\u{2013}20 seconds per VPS",
+        ),
+    )
+    .await?;
     let mut stopped = 0usize;
     let mut failed = 0usize;
     for row in rows.iter().filter(|r| r.status == "running") {
@@ -543,16 +583,18 @@ pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(
         &format!("stopped={stopped} failed={failed}"),
     )
     .await;
-    send_card(
-        ctx,
-        ui::success(
-            "vps",
-            brand,
-            "Fleet stopped",
-            &format!("Stopped {stopped} VPS; {failed} failed."),
-        ),
-    )
-    .await?;
+    handle
+        .edit(
+            ctx,
+            ui::success(
+                "vps",
+                brand,
+                "Fleet stopped",
+                &format!("Stopped {stopped} VPS; {failed} failed."),
+            )
+            .into_reply(),
+        )
+        .await?;
     Ok(())
 }
 
@@ -593,6 +635,18 @@ pub async fn purge_inactive(ctx: Context<'_>, confirm: Option<String>) -> Result
         .await?;
         return Ok(());
     }
+    let purge_count = expired.len();
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "vps",
+            brand,
+            "\u{1F9F9} Purging expired VPS\u{2026}",
+            &format!("Destroying {purge_count} expired VPS and all of their data."),
+            "about 5\u{2013}20 seconds per VPS",
+        ),
+    )
+    .await?;
     let mut deleted = Vec::new();
     for row in &expired {
         if vps::delete(&data.db, &data.runtimes, row).await.is_ok() {
@@ -609,16 +663,18 @@ pub async fn purge_inactive(ctx: Context<'_>, confirm: Option<String>) -> Result
         &deleted.join(","),
     )
     .await;
-    send_card(
-        ctx,
-        ui::success(
-            "vps",
-            brand,
-            "Purge complete",
-            &format!("Deleted {} expired VPS.", deleted.len()),
-        ),
-    )
-    .await?;
+    handle
+        .edit(
+            ctx,
+            ui::success(
+                "vps",
+                brand,
+                "Purge complete",
+                &format!("Deleted {} expired VPS.", deleted.len()),
+            )
+            .into_reply(),
+        )
+        .await?;
     Ok(())
 }
 
@@ -644,20 +700,33 @@ pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
         .await?;
         return Ok(());
     };
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "vps",
+            brand,
+            "\u{1F9F9} Cleanup scan\u{2026}",
+            "Listing runtime instances and removing orphaned `auralix-*` ones with no database row.",
+            "about 10\u{2013}30 seconds",
+        ),
+    )
+    .await?;
     let instances = match rt.list().await {
         Ok(l) => l,
         Err(e) => {
-            send_card(
-                ctx,
-                ui::error(
-                    "vps",
-                    brand,
-                    &e.to_string(),
-                    "Check the daemon with `&self-check`.",
-                    "AUR-E-RTM",
-                ),
-            )
-            .await?;
+            handle
+                .edit(
+                    ctx,
+                    ui::error(
+                        "vps",
+                        brand,
+                        &e.to_string(),
+                        "Check the daemon with `&self-check`.",
+                        "AUR-E-RTM",
+                    )
+                    .into_reply(),
+                )
+                .await?;
             return Ok(());
         }
     };
@@ -670,16 +739,18 @@ pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
         }
     }
     if cleaned.is_empty() {
-        send_card(
-            ctx,
-            ui::info(
-                "vps",
-                brand,
-                "Cleanup complete",
-                "No orphaned auralix-* instances found.",
-            ),
-        )
-        .await?;
+        handle
+            .edit(
+                ctx,
+                ui::info(
+                    "vps",
+                    brand,
+                    "Cleanup complete",
+                    "No orphaned auralix-* instances found.",
+                )
+                .into_reply(),
+            )
+            .await?;
     } else {
         crate::security::audit::record(
             &data.db,
@@ -691,16 +762,18 @@ pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
             &cleaned.join(","),
         )
         .await;
-        send_card(
-            ctx,
-            ui::success(
-                "vps",
-                brand,
-                "Cleanup complete",
-                &format!("Deleted orphans: {}", cleaned.join(", ")),
-            ),
-        )
-        .await?;
+        handle
+            .edit(
+                ctx,
+                ui::success(
+                    "vps",
+                    brand,
+                    "Cleanup complete",
+                    &format!("Deleted orphans: {}", cleaned.join(", ")),
+                )
+                .into_reply(),
+            )
+            .await?;
     }
     Ok(())
 }

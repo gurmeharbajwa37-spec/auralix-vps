@@ -50,30 +50,112 @@ pub async fn ssh_cmd(
     };
     match load_vps(&ctx, &name).await {
         Ok(row) => {
-            if let Err(e) = ensure_ssh_ready(&ctx, &row).await {
-                send_card(
-                    ctx,
-                    ui::error(
-                        "access",
-                        brand,
-                        &e.to_string(),
-                        "Retry in a moment.",
-                        "AUR-E-RTM",
+            let handle = send_card(
+                ctx,
+                ui::busy(
+                    "access",
+                    brand,
+                    "\u{1F511} Preparing SSH access\u{2026}",
+                    &format!(
+                        "Making sure the SSH server is installed and running in **{}**, then sending your login details by DM.",
+                        row.name
                     ),
-                )
-                .await?;
+                    "about 10\u{2013}30 seconds (longer the first time, while OpenSSH installs)",
+                ),
+            )
+            .await?;
+            if let Err(e) = ensure_ssh_ready(&ctx, &row).await {
+                handle
+                    .edit(
+                        ctx,
+                        ui::error(
+                            "access",
+                            brand,
+                            &e.to_string(),
+                            "Retry in a moment.",
+                            "AUR-E-RTM",
+                        )
+                        .into_reply(),
+                    )
+                    .await?;
                 return Ok(());
             }
             let port = ssh::ssh_port(&row);
             let user = "root";
-            let pw =
-                password::ensure_password(data.db.pool(), &data.redactor, &row.id, user).await?;
+            let pw = match password::ensure_password(data.db.pool(), &data.redactor, &row.id, user)
+                .await
+            {
+                Ok(pw) => pw,
+                Err(e) => {
+                    handle
+                        .edit(
+                            ctx,
+                            ui::error(
+                                "access",
+                                brand,
+                                &e.to_string(),
+                                "Retry in a moment.",
+                                "AUR-E-RTM",
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
+                    return Ok(());
+                }
+            };
             let body = format!(
                 "SSH for **{}**\n\n`{}`\nUser: `{user}`\nPassword: `{pw}`\n\nPort forwards: `&ports {0}`",
                 row.name,
                 ssh::ssh_block(&row, port, user)
             );
-            deliver_secret(ctx, "SSH access", &body).await?;
+            match deliver_secret(ctx, "SSH access", &body).await {
+                Ok(true) => {
+                    handle
+                        .edit(
+                            ctx,
+                            ui::success(
+                                "access",
+                                brand,
+                                "SSH details sent",
+                                &format!(
+                                    "Connection details for **{}** were sent to your DMs.",
+                                    row.name
+                                ),
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
+                }
+                Ok(false) => {
+                    handle
+                        .edit(
+                            ctx,
+                            ui::info(
+                                "access",
+                                brand,
+                                "Could not DM SSH details",
+                                "Enable **Direct messages from server members**, then use **Retry DM** on the notice below.",
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
+                }
+                Err(e) => {
+                    handle
+                        .edit(
+                            ctx,
+                            ui::error(
+                                "access",
+                                brand,
+                                &e.to_string(),
+                                "Retry in a moment.",
+                                "AUR-E-RTM",
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
+                }
+            }
         }
         Err(e) => {
             send_card(
@@ -565,6 +647,20 @@ pub async fn share_terminal(
     match load_vps(&ctx, &name).await {
         Ok(row) => {
             if crate::access::sshx::available() {
+                let handle = send_card(
+                    ctx,
+                    ui::busy(
+                        "access",
+                        brand,
+                        "\u{1F310} Starting shared SSHX terminal\u{2026}",
+                        &format!(
+                            "Opening a live browser terminal in **{}** to share with <@{target}>. The \u{1F510} link goes to them by DM only.",
+                            row.name
+                        ),
+                        "about 5\u{2013}15 seconds",
+                    ),
+                )
+                .await?;
                 match crate::access::sshx::start_session(&row).await {
                     Ok(url) => {
                         crate::security::audit::record(
@@ -593,19 +689,21 @@ pub async fn share_terminal(
                         .await
                         {
                             Ok(None) => {
-                                send_card(
-                                    ctx,
-                                    ui::success(
-                                        "access",
-                                        brand,
-                                        "Session shared",
-                                        &format!(
-                                            "An **sshx.io** terminal session for **{}** was created and its link was sent by DM to <@{target}> (valid up to 30 minutes).",
-                                            row.name
-                                        ),
-                                    ),
-                                )
-                                .await?;
+                                handle
+                                    .edit(
+                                        ctx,
+                                        ui::success(
+                                            "access",
+                                            brand,
+                                            "Session shared",
+                                            &format!(
+                                                "An **sshx.io** terminal session for **{}** was created and its link was sent by DM to <@{target}> (valid up to 30 minutes).",
+                                                row.name
+                                            ),
+                                        )
+                                        .into_reply(),
+                                    )
+                                    .await?;
                             }
                             Ok(Some(token)) => {
                                 let desc = format!(
@@ -623,35 +721,39 @@ pub async fn share_terminal(
                                         )
                                     })
                                     .components(vec![ui::components::retry_dm_row(&token)]);
-                                send_card(ctx, card).await?;
+                                handle.edit(ctx, card.into_reply()).await?;
                             }
                             Err(e) => {
-                                send_card(
-                                    ctx,
-                                    ui::error(
-                                        "access",
-                                        brand,
-                                        &e.to_string(),
-                                        "Try again later.",
-                                        "AUR-E-DM",
-                                    ),
-                                )
-                                .await?;
+                                handle
+                                    .edit(
+                                        ctx,
+                                        ui::error(
+                                            "access",
+                                            brand,
+                                            &e.to_string(),
+                                            "Try again later.",
+                                            "AUR-E-DM",
+                                        )
+                                        .into_reply(),
+                                    )
+                                    .await?;
                             }
                         }
                     }
                     Err(e) => {
-                        send_card(
-                            ctx,
-                            ui::error(
-                                "access",
-                                brand,
-                                &e.to_string(),
-                                "Try again later or check `&tunnel-status`.",
-                                "AUR-E-RTM",
-                            ),
-                        )
-                        .await?;
+                        handle
+                            .edit(
+                                ctx,
+                                ui::error(
+                                    "access",
+                                    brand,
+                                    &e.to_string(),
+                                    "Try again later or check `&tunnel-status`.",
+                                    "AUR-E-RTM",
+                                )
+                                .into_reply(),
+                            )
+                            .await?;
                     }
                 }
                 return Ok(());
@@ -965,6 +1067,33 @@ pub async fn pinggy(
             return Ok(());
         }
     };
+    let tunnel_estimate = if data.config.pinggy_proxy.is_some() {
+        "about 10\u{2013}35 seconds"
+    } else {
+        "about 5\u{2013}15 seconds"
+    };
+    let tunnel_desc = if guest_port == 22 {
+        format!(
+            "Setting up SSH in **{}** (if needed), forwarding it, then connecting to Pinggy to get your public Termius address. The address arrives by DM.",
+            row.name
+        )
+    } else {
+        format!(
+            "Connecting to Pinggy to publish port **{guest_port}** of **{}**. The public address arrives by DM.",
+            row.name
+        )
+    };
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "access",
+            brand,
+            "\u{1F517} Connecting Pinggy tunnel\u{2026}",
+            &tunnel_desc,
+            tunnel_estimate,
+        ),
+    )
+    .await?;
     match open_tunnel(data, &row, guest_port).await {
         Ok((endpoint, pw)) => {
             crate::security::audit::record(
@@ -1006,26 +1135,29 @@ pub async fn pinggy(
                     row.name
                 )
             };
-            send_card(
-                ctx,
-                ui::success("access", brand, "Pinggy tunnel live", &desc),
-            )
-            .await?;
+            handle
+                .edit(
+                    ctx,
+                    ui::success("access", brand, "Pinggy tunnel live", &desc).into_reply(),
+                )
+                .await?;
         }
         Err(e) => {
-            send_card(
-                ctx,
-                ui::error(
-                    "access",
-                    brand,
-                    "Pinggy tunnel failed",
-                    &format!(
-                        "{e}\n\nIf the tunnel edge cannot be reached from this host, try again in a minute or ask an admin to check host connectivity."
-                    ),
-                    "AUR-E-RTM",
-                ),
-            )
-            .await?;
+            handle
+                .edit(
+                    ctx,
+                    ui::error(
+                        "access",
+                        brand,
+                        "Pinggy tunnel failed",
+                        &format!(
+                            "{e}\n\nIf the tunnel edge cannot be reached from this host, try again in a minute or ask an admin to check host connectivity."
+                        ),
+                        "AUR-E-RTM",
+                    )
+                    .into_reply(),
+                )
+                .await?;
         }
     }
     Ok(())
@@ -1076,6 +1208,25 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
     };
     // Reconnect the SSH tunnel (port 22), replacing any existing one.
     crate::network::pinggy::stop_tunnel(&row.id).await;
+    let reconnect_estimate = if data.config.pinggy_proxy.is_some() {
+        "about 10\u{2013}35 seconds"
+    } else {
+        "about 5\u{2013}15 seconds"
+    };
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "access",
+            brand,
+            "\u{1F517} Reconnecting Pinggy tunnel\u{2026}",
+            &format!(
+                "Closing the old tunnel to **{}** and opening a fresh public SSH address. It arrives by DM.",
+                row.name
+            ),
+            reconnect_estimate,
+        ),
+    )
+    .await?;
     match open_tunnel(data, &row, 22).await {
         Ok((endpoint, pw)) => {
             crate::security::audit::record(
@@ -1098,32 +1249,36 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
             if let Err(e) = deliver_secret(ctx, "Pinggy tunnel — Termius SSH", &body).await {
                 tracing::warn!(target: "access", "reconnect-pinggy DM delivery failed: {e}");
             }
-            send_card(
-                ctx,
-                ui::success(
-                    "access",
-                    brand,
-                    "Tunnel refreshed",
-                    &format!(
-                        "A fresh public SSH tunnel for **{}** is live. The new Termius address was sent to your DMs.",
-                        row.name
-                    ),
-                ),
-            )
-            .await?;
+            handle
+                .edit(
+                    ctx,
+                    ui::success(
+                        "access",
+                        brand,
+                        "Tunnel refreshed",
+                        &format!(
+                            "A fresh public SSH tunnel for **{}** is live. The new Termius address was sent to your DMs.",
+                            row.name
+                        ),
+                    )
+                    .into_reply(),
+                )
+                .await?;
         }
         Err(e) => {
-            send_card(
-                ctx,
-                ui::error(
-                    "access",
-                    brand,
-                    "Pinggy reconnect failed",
-                    &e.to_string(),
-                    "AUR-E-RTM",
-                ),
-            )
-            .await?;
+            handle
+                .edit(
+                    ctx,
+                    ui::error(
+                        "access",
+                        brand,
+                        "Pinggy reconnect failed",
+                        &e.to_string(),
+                        "AUR-E-RTM",
+                    )
+                    .into_reply(),
+                )
+                .await?;
         }
     }
     Ok(())

@@ -732,8 +732,13 @@ pub async fn dm_mass(ctx: Context<'_>) -> Result<(), Error> {
         let res = user
             .direct_message(
                 ctx.http(),
-                serenity::CreateMessage::new()
-                    .content(format!("{text}\n\n\u{2014} {brand} broadcast")),
+                serenity::CreateMessage::new().embed(ui::card::base_embed(
+                    "\u{1F4E2} Announcement",
+                    text.as_str(),
+                    ui::tokens::INFO,
+                    "broadcast",
+                    brand.as_str(),
+                )),
             )
             .await;
         match res {

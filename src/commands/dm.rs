@@ -9,30 +9,83 @@ use crate::errors::Result;
 use crate::security::secrets;
 use crate::ui;
 
-/// Deliver a secret by DM. On failure, park the payload and post a notice
-/// with a Retry DM button. Returns true when delivered.
-pub async fn deliver_secret(ctx: Context<'_>, title: &str, body: &str) -> Result<bool> {
+/// Premium DM card embed for a secret payload. DMs are always cards (never
+/// plain text): lock-titled embed, branded footer and a privacy note.
+pub fn secret_embed(title: &str, body: &str, brand: &str) -> serenity::CreateEmbed {
+    let starts_with_emoji = title.chars().next().is_some_and(|c| !c.is_ascii());
+    let display_title = if starts_with_emoji {
+        title.to_string()
+    } else {
+        format!("\u{1F510} {title}")
+    };
+    let desc = format!(
+        "{body}\n\n-# \u{1F512} Auralix VPS never posts secrets in channels. Anyone with these details can access your server \u{2014} keep them private."
+    );
+    ui::card::base_embed(
+        display_title,
+        desc,
+        ui::tokens::ACCENT,
+        "direct message",
+        brand,
+    )
+}
+
+/// Park a secret payload for the Retry DM button: legacy combined payload
+/// plus structured title/body keys (and target user when known).
+async fn park_payload(
+    data: &crate::commands::Data,
+    token: &str,
+    title: &str,
+    body: &str,
+    target: Option<u64>,
+) -> Result<()> {
     let payload = format!("{title}\n\n{body}\n\n(Auralix VPS never posts secrets in channels.)");
+    data.db
+        .kv_set(&format!("dm-pending:{token}"), &payload)
+        .await?;
+    data.db.kv_set(&format!("dm-title:{token}"), title).await?;
+    data.db.kv_set(&format!("dm-body:{token}"), body).await?;
+    if let Some(target) = target {
+        data.db
+            .kv_set(&format!("dm-target:{token}"), &target.to_string())
+            .await?;
+    }
+    Ok(())
+}
+
+/// Split a legacy parked payload (`{title}\n\n{body}\n\n(note)`) back into
+/// its title and body for card rendering.
+pub fn parse_parked_payload(payload: &str) -> (String, String) {
+    let note = "\n\n(Auralix VPS never posts secrets in channels.)";
+    let payload = payload.strip_suffix(note).unwrap_or(payload);
+    match payload.split_once("\n\n") {
+        Some((title, body)) => (title.trim().to_string(), body.trim().to_string()),
+        None => ("Auralix VPS".to_string(), payload.trim().to_string()),
+    }
+}
+
+/// Deliver a secret by DM as a card. On failure, park the payload and post
+/// a notice with a Retry DM button. Returns true when delivered.
+pub async fn deliver_secret(ctx: Context<'_>, title: &str, body: &str) -> Result<bool> {
+    let data = ctx.data();
+    let embed = secret_embed(title, body, &data.config.brand);
     let dm = ctx
         .author()
-        .direct_message(ctx.http(), serenity::CreateMessage::new().content(&payload))
+        .direct_message(ctx.http(), serenity::CreateMessage::new().embed(embed))
         .await;
     match dm {
         Ok(_) => Ok(true),
         Err(_e) => {
             let token = secrets::generate_token(16)?;
-            ctx.data()
-                .db
-                .kv_set(&format!("dm-pending:{token}"), &payload)
-                .await?;
+            park_payload(data, &token, title, body, Some(ctx.author().id.get())).await?;
             let card = ui::Card::new()
                 .embed(|_e| {
                     ui::card::base_embed(
-                        title,
-                        "I could not DM you the connection details.\n\nEnable **Direct messages from server members** in your privacy settings, then press **Retry DM**.",
+                        format!("\u{26A0}\u{FE0F} {title}"),
+                        "I could not DM you the connection details as a card.\n\nEnable **Direct messages from server members** in your privacy settings, then press **\u{2709}\u{FE0F} Retry DM**.",
                         ui::tokens::WARNING,
                         "access",
-                        &ctx.data().config.brand,
+                        &data.config.brand,
                     )
                 })
                 .components(vec![ui::components::retry_dm_row(&token)]);
@@ -53,20 +106,15 @@ pub async fn dm_or_park(
     title: &str,
     body: &str,
 ) -> Result<Option<String>> {
-    let payload = format!("{title}\n\n{body}\n\n(Auralix VPS never posts secrets in channels.)");
+    let embed = secret_embed(title, body, &data.config.brand);
     let dm = serenity::UserId::new(target)
-        .direct_message(http, serenity::CreateMessage::new().content(&payload))
+        .direct_message(http, serenity::CreateMessage::new().embed(embed))
         .await;
     match dm {
         Ok(_) => Ok(None),
         Err(_) => {
             let token = secrets::generate_token(16)?;
-            data.db
-                .kv_set(&format!("dm-pending:{token}"), &payload)
-                .await?;
-            data.db
-                .kv_set(&format!("dm-target:{token}"), &target.to_string())
-                .await?;
+            park_payload(data, &token, title, body, Some(target)).await?;
             Ok(Some(token))
         }
     }
@@ -79,7 +127,10 @@ pub async fn parked(ctx_data: &crate::commands::Data, token: &str) -> Result<Opt
 
 /// Drop a parked payload after successful delivery.
 pub async fn clear_parked(ctx_data: &crate::commands::Data, token: &str) -> Result<()> {
-    ctx_data.db.kv_clear(&format!("dm-pending:{token}")).await
+    ctx_data.db.kv_clear(&format!("dm-pending:{token}")).await?;
+    ctx_data.db.kv_clear(&format!("dm-title:{token}")).await?;
+    ctx_data.db.kv_clear(&format!("dm-body:{token}")).await?;
+    ctx_data.db.kv_clear(&format!("dm-target:{token}")).await
 }
 
 /// Compose the DM body for a public tunnel endpoint. For SSH (guest port 22
@@ -143,6 +194,26 @@ mod tests {
         let generic = tunnel_dm_body("web-1", "x.pinggy.link:9000", "Pinggy", 3000, None);
         assert!(generic.contains("port 3000"));
         assert!(generic.contains("x.pinggy.link:9000"));
+    }
+
+    #[test]
+    fn parked_payload_parses_back_to_title_and_body() {
+        let (title, body) = parse_parked_payload(
+            "SSH access\n\nssh root@1.2.3.4\n\n(Auralix VPS never posts secrets in channels.)",
+        );
+        assert_eq!(title, "SSH access");
+        assert_eq!(body, "ssh root@1.2.3.4");
+        let (fallback_title, fallback_body) = parse_parked_payload("just-a-body");
+        assert_eq!(fallback_title, "Auralix VPS");
+        assert_eq!(fallback_body, "just-a-body");
+    }
+
+    #[test]
+    fn secret_embed_is_a_locked_card() {
+        let embed = secret_embed("SSH access", "details", "Auralix VPS");
+        let json = serde_json::to_string(&embed).unwrap_or_default();
+        assert!(json.contains("SSH access"));
+        assert!(json.contains("never posts secrets"));
     }
 
     #[test]

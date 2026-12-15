@@ -74,6 +74,35 @@ pub fn icon_for_status(status: &str) -> &'static str {
     }
 }
 
+/// Title-case label for a lifecycle status string.
+pub fn status_label(status: &str) -> &'static str {
+    match status {
+        "running" => "Running",
+        "stopped" => "Stopped",
+        "suspended" => "Suspended",
+        "creating" => "Creating",
+        "migrating" => "Migrating",
+        "restoring" => "Restoring",
+        "cloning" => "Cloning",
+        "failed" | "error" => "Failed",
+        "deleted" => "Deleted",
+        _ => "Unknown",
+    }
+}
+
+/// Colored-dot emoji for a lifecycle status string (premium status cards).
+pub fn status_dot(status: &str) -> &'static str {
+    match status {
+        "running" => "\u{1F7E2}", // green circle
+        "creating" | "migrating" | "restoring" | "cloning" => "\u{1F7E1}", // yellow
+        "suspended" => "\u{1F7E3}", // purple
+        "failed" | "error" => "\u{1F534}", // red
+        "stopped" => "\u{26AB}",  // black circle
+        "deleted" => "\u{26AA}",  // white circle
+        _ => "\u{26AA}",
+    }
+}
+
 /// Render an expiry countdown like "in 29d 4h" or "expired 2d ago".
 pub fn countdown(expires_at: i64, now_ts: i64) -> String {
     let diff = expires_at - now_ts;
@@ -134,6 +163,16 @@ mod tests {
         assert_eq!(countdown(now + 3600 * 3, now), "in 3h 0m");
         assert_eq!(countdown(now - 86400 * 2, now), "expired 2d 0h ago");
         assert_eq!(countdown(now + 86400 * 4000, now), "no expiry");
+    }
+
+    #[test]
+    fn status_labels_and_dots() {
+        assert_eq!(status_label("running"), "Running");
+        assert_eq!(status_label("creating"), "Creating");
+        assert_eq!(status_label("bogus"), "Unknown");
+        assert_eq!(status_dot("running"), "\u{1F7E2}");
+        assert_eq!(status_dot("creating"), "\u{1F7E1}");
+        assert_eq!(status_dot("failed"), "\u{1F534}");
     }
 
     #[test]

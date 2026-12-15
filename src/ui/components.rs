@@ -35,19 +35,19 @@ pub fn pagination_row(view: &str, page: usize, total_pages: usize) -> serenity::
 pub fn vps_action_row(vps_id: &str) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:vps:start:{vps_id}"))
-            .label("Start")
+            .label("\u{25B6}\u{FE0F} Start")
             .style(serenity::ButtonStyle::Success),
         serenity::CreateButton::new(format!("aur:vps:stop:{vps_id}"))
-            .label("Stop")
+            .label("\u{23F9}\u{FE0F} Stop")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:vps:restart:{vps_id}"))
-            .label("Restart")
+            .label("\u{1F501} Restart")
             .style(serenity::ButtonStyle::Primary),
         serenity::CreateButton::new(format!("aur:vps:manage:{vps_id}"))
-            .label("Manage")
+            .label("\u{2699}\u{FE0F} Manage")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:vps:snapshot:{vps_id}"))
-            .label("Snapshot")
+            .label("\u{1F4F8} Snapshot")
             .style(serenity::ButtonStyle::Secondary),
     ])
 }
@@ -59,7 +59,7 @@ pub fn dashboard_row() -> serenity::CreateActionRow {
             .label("\u{1F504} Refresh")
             .style(serenity::ButtonStyle::Primary),
         serenity::CreateButton::new("aur:dash:stop")
-            .label("Stop auto-refresh")
+            .label("\u{23F9}\u{FE0F} Stop auto-refresh")
             .style(serenity::ButtonStyle::Secondary),
     ])
 }
@@ -69,7 +69,7 @@ pub fn retry_dm_row(job_token: &str) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![serenity::CreateButton::new(format!(
         "aur:dm:retry:{job_token}"
     ))
-    .label("Retry DM")
+    .label("\u{2709}\u{FE0F} Retry DM")
     .style(serenity::ButtonStyle::Primary)])
 }
 
@@ -152,7 +152,7 @@ pub fn create_cancel_row(token: &str) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![serenity::CreateButton::new(format!(
         "aur:create:cancel:{token}"
     ))
-    .label("Cancel")
+    .label("\u{2716}\u{FE0F} Cancel")
     .style(serenity::ButtonStyle::Secondary)])
 }
 
@@ -161,43 +161,43 @@ pub fn create_cancel_row(token: &str) -> serenity::CreateActionRow {
 pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::CreateActionRow> {
     let power = serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:start:{vps_id}"))
-            .label("Start")
+            .label("\u{25B6}\u{FE0F} Start")
             .style(serenity::ButtonStyle::Success),
         serenity::CreateButton::new(format!("aur:manage:stop:{vps_id}"))
-            .label("Stop")
+            .label("\u{23F9}\u{FE0F} Stop")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:restart:{vps_id}"))
-            .label("Restart")
+            .label("\u{1F501} Restart")
             .style(serenity::ButtonStyle::Primary),
         serenity::CreateButton::new(format!("aur:manage:reinstall:{vps_id}"))
-            .label("Reinstall")
+            .label("\u{1F4BF} Reinstall")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("Refresh")
+            .label("\u{1F504} Refresh")
             .style(serenity::ButtonStyle::Secondary),
     ]);
     let tools = serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:ssh:{vps_id}"))
-            .label("SSH")
+            .label("\u{1F511} SSH")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:sshx:{vps_id}"))
-            .label("SSHX")
+            .label("\u{1F310} SSHX")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:pinggy:{vps_id}"))
-            .label("Pinggy")
+            .label("\u{1F517} Pinggy")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
-            .label("Status")
+            .label("\u{1F4CA} Status")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:health:{vps_id}"))
-            .label("Health")
+            .label("\u{1F49A} Health")
             .style(serenity::ButtonStyle::Secondary),
     ]);
     let mut rows = vec![power, tools];
     if include_delete {
         rows.push(serenity::CreateActionRow::Buttons(vec![
             serenity::CreateButton::new(format!("aur:manage:delete:{vps_id}"))
-                .label("Delete VPS")
+                .label("\u{1F5D1}\u{FE0F} Delete VPS")
                 .style(serenity::ButtonStyle::Danger),
         ]));
     }
@@ -208,10 +208,10 @@ pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::C
 pub fn manage_action_tools_row(vps_id: &str) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
-            .label("Status")
+            .label("\u{1F4CA} Status")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:health:{vps_id}"))
-            .label("Health")
+            .label("\u{1F49A} Health")
             .style(serenity::ButtonStyle::Secondary),
     ])
 }
@@ -221,7 +221,7 @@ pub fn manage_back_row(vps_id: &str) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![serenity::CreateButton::new(format!(
         "aur:manage:refresh:{vps_id}"
     ))
-    .label("Back to panel")
+    .label("\u{21A9}\u{FE0F} Back to panel")
     .style(serenity::ButtonStyle::Secondary)])
 }
 
@@ -290,7 +290,7 @@ pub fn manage_delete_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow
             .label("Confirm delete")
             .style(serenity::ButtonStyle::Danger),
         serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("Cancel")
+            .label("\u{2716}\u{FE0F} Cancel")
             .style(serenity::ButtonStyle::Secondary),
     ])]
 }

@@ -162,13 +162,14 @@ pub async fn manage(
         })
         .collect();
     let title = if target_owner == author {
-        "Manage VPS".to_string()
+        "\u{1F5A5}\u{FE0F} Manage VPS".to_string()
     } else {
-        format!("Manage VPS \u{2022} <@{target_owner}>")
+        format!("\u{1F5A5}\u{FE0F} Manage VPS \u{2022} <@{target_owner}>")
     };
     let desc = format!(
-        "{} instances found. Pick one to open its management panel.",
-        list.len()
+        "\u{1F4E6} **{}** instance{} found. Pick one below to open its management panel.",
+        list.len(),
+        if list.len() == 1 { "" } else { "s" }
     );
     let card = ui::info("manage", brand, &title, &desc)
         .components(vec![ui::components::manage_pick_select(&options)]);
@@ -246,47 +247,103 @@ pub async fn open_card(data: &Data, user: u64, v: &Vps) -> ui::Card {
     panel_card(data, &actor, &live, missing)
 }
 
+/// Human RAM size: whole GiB when exact (8192 MiB -> "8 GiB"), else MiB.
+fn format_ram(memory_mb: u32) -> String {
+    if memory_mb >= 1024 && memory_mb % 1024 == 0 {
+        format!("{} GiB", memory_mb / 1024)
+    } else {
+        format!("{memory_mb} MiB")
+    }
+}
+
+/// One-line specs summary, e.g. "2 vCPU • 8 GiB RAM • 50 GiB disk".
+fn specs_line(v: &Vps) -> String {
+    format!(
+        "{} vCPU \u{2022} {} RAM \u{2022} {} GiB disk",
+        v.cpu,
+        format_ram(v.memory_mb),
+        v.disk_gb
+    )
+}
+
+/// Live usage block with mini progress bars (CPU / RAM / disk).
+fn usage_bars(v: &Vps) -> String {
+    format!(
+        "CPU  {}\nRAM  {}\nDisk {}",
+        ui::tokens::progress_bar(v.cpu_load_pct(), 8),
+        ui::tokens::progress_bar(v.mem_load_pct(), 8),
+        ui::tokens::progress_bar(v.disk_load_pct(), 8),
+    )
+}
+
 fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool) -> ui::Card {
     let brand = &data.config.brand;
-    let icon = ui::tokens::icon_for_status(&v.status);
+    let dot = ui::tokens::status_dot(&v.status);
+    let label = ui::tokens::status_label(&v.status);
     let score = v.health_score();
+    let health_label = crate::vps::health::score_label(score);
     let expiry = match v.expires_at {
         Some(exp) => ui::tokens::countdown(exp, now()),
-        None => "never".into(),
+        None => "Never expires".into(),
+    };
+    let guidance = match v.status.as_str() {
+        "running" => "Your server is online. Use the buttons below to connect or manage it.",
+        "stopped" => "Your server is stopped. Press \u{25B6}\u{FE0F} **Start** to bring it online.",
+        "suspended" => "This server is suspended. Contact an admin to unsuspend it.",
+        "creating" => "This server is being created — it will be ready in a moment.",
+        _ => "Use the buttons below to manage this server.",
+    };
+    let suspended_note = if v.suspended {
+        " \u{26D4} Suspended"
+    } else {
+        ""
     };
     let mut desc = format!(
-        "Status: **{}** \u{2022} Health: **{score}/100** ({})\nOS: **{}** (`{}`) \u{2022} Expiry: {expiry}",
-        v.status,
-        crate::vps::health::score_label(score),
+        "{dot} **{label}**{suspended_note} \u{2022} **{}** \u{2022} {}\n{guidance}",
         v.os,
-        v.image,
+        specs_line(v)
     );
     if missing {
         desc.push_str(
-            "\n\n\u{26A0} The runtime instance is missing. Press **Reinstall** to recreate it.",
+            "\n\n\u{26A0} The runtime instance is missing. Press **\u{1F4BF} Reinstall** to recreate it.",
         );
     }
     ui::Card::new()
         .embed(|_e| {
             ui::card::base_embed(
-                format!("{icon} Manage \u{2022} {}", v.name),
+                format!("\u{1F5A5}\u{FE0F} {}", v.name),
                 desc.as_str(),
-                ui::tokens::ACCENT,
+                ui::tokens::color_for_status(&v.status),
                 "manage",
                 brand,
             )
-            .field("Owner", format!("<@{}>", v.owner_id), true)
-            .field("Node", v.node.clone(), true)
-            .field("Runtime", v.runtime.clone(), true)
             .field(
-                "Resources",
+                "\u{1F4CA} Status",
+                format!("{dot} **{label}**\nCreated <t:{}:R>", v.created_at),
+                true,
+            )
+            .field(
+                "\u{1F427} System",
+                format!("**{}**\n`{}`", v.os, v.image),
+                true,
+            )
+            .field("\u{1F9E0} Resources", specs_line(v), true)
+            .field("\u{1F4C8} Live usage", usage_bars(v), false)
+            .field(
+                "\u{1F49A} Health",
                 format!(
-                    "{} vCPU \u{2022} {} MiB \u{2022} {} GiB",
-                    v.cpu, v.memory_mb, v.disk_gb
+                    "{} \u{2022} **{score}/100** {health_label}",
+                    ui::tokens::progress_bar(f64::from(score), 8)
                 ),
                 true,
             )
-            .field("ID", format!("`{}`", v.id), true)
+            .field("\u{23F3} Expiry", expiry, true)
+            .field("\u{1F464} Owner", format!("<@{}>", v.owner_id), true)
+            .field(
+                "\u{1F310} Node",
+                format!("**{}** \u{2022} {}\n`{}`", v.node, v.runtime, v.id),
+                true,
+            )
         })
         .components(ui::components::manage_action_rows(
             &v.id,
@@ -302,8 +359,38 @@ fn action_notice(
     title: &str,
     desc: &str,
 ) -> ui::Card {
+    // Consistent premium footer line so every button response shows which
+    // server it acted on, its state and its specs at a glance.
+    let context = format!(
+        "\n\n-# {} \u{2022} {} **{}** \u{2022} {}",
+        v.name,
+        ui::tokens::status_dot(&v.status),
+        ui::tokens::status_label(&v.status),
+        specs_line(v)
+    );
+    let full_desc = format!("{desc}{context}");
+    // Prefix plain titles with an outcome emoji (✅ success, ⚠️ warn/error,
+    // ℹ️ info); titles that already start with an emoji are left as-is.
+    let starts_with_emoji = title.chars().next().is_some_and(|c| !c.is_ascii());
+    let display_title = if starts_with_emoji {
+        title.to_string()
+    } else if color == ui::tokens::SUCCESS {
+        format!("\u{2705} {title}")
+    } else if color == ui::tokens::WARNING || color == ui::tokens::ERROR {
+        format!("\u{26A0}\u{FE0F} {title}")
+    } else {
+        format!("\u{2139}\u{FE0F} {title}")
+    };
     ui::Card::new()
-        .embed(|_e| ui::card::base_embed(title, desc, color, "manage", &data.config.brand))
+        .embed(|_e| {
+            ui::card::base_embed(
+                display_title.as_str(),
+                full_desc.as_str(),
+                color,
+                "manage",
+                &data.config.brand,
+            )
+        })
         .components(ui::components::manage_action_rows(
             &v.id,
             actor.role() >= Role::Admin,
@@ -865,35 +952,36 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 .unwrap_or(0);
             let expiry = match live.expires_at {
                 Some(exp) => ui::tokens::countdown(exp, now()),
-                None => "never".into(),
+                None => "Never expires".into(),
             };
             let score = live.health_score();
+            let dot = ui::tokens::status_dot(&live.status);
+            let label = ui::tokens::status_label(&live.status);
             let mut desc = format!(
-                "Status: **{}**{}\nID: `{}` \u{2022} Owner: <@{}>\nOS: **{}** (`{}`)\nResources: **{} vCPU \u{2022} {} MiB RAM \u{2022} {} GiB disk**\nNode: **{}** \u{2022} Runtime: **{}**\nExpiry: {expiry}\nOpen ports: {ports} \u{2022} Snapshots: {snaps}\nHealth: **{score}/100** ({})",
-                live.status,
-                if missing { " (missing in runtime)" } else { "" },
+                "{dot} **{label}**{}\n\n\u{1F5A5}\u{FE0F} `{}` \u{2022} \u{1F464} <@{}> \u{2022} Created <t:{}:R>\n\u{1F427} **{}** (`{}`)\n\u{1F9E0} **{}**\n\u{1F310} Node **{}** \u{2022} Runtime **{}**\n\u{23F3} Expiry: {expiry}\n\u{1F50C} Open ports: **{ports}** \u{2022} \u{1F4F8} Snapshots: **{snaps}**\n\u{1F49A} Health {} **{score}/100** ({})",
+                if missing { " \u{2022} \u{26A0} missing in runtime" } else { "" },
                 live.id,
                 live.owner_id,
+                live.created_at,
                 live.os,
                 live.image,
-                live.cpu,
-                live.memory_mb,
-                live.disk_gb,
+                specs_line(&live),
                 live.node,
                 live.runtime,
+                ui::tokens::progress_bar(f64::from(score), 8),
                 crate::vps::health::score_label(score),
             );
             if missing {
                 desc.push_str(
-                    "\n\n\u{26A0} The runtime instance is missing. Press **Reinstall** to recreate it.",
+                    "\n\n\u{26A0} The runtime instance is missing. Press **\u{1F4BF} Reinstall** to recreate it.",
                 );
             }
             let card = action_notice(
                 &ctx.data,
                 &actor,
                 &live,
-                ui::tokens::ACCENT,
-                &format!("VPS status \u{2022} {}", live.name),
+                ui::tokens::color_for_status(&live.status),
+                &format!("\u{1F4CA} VPS status \u{2022} {}", live.name),
                 &desc,
             );
             ctx.respond_private(card).await;
@@ -906,27 +994,32 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 60..=79 => ui::tokens::WARNING,
                 _ => ui::tokens::ERROR,
             };
+            let dot = ui::tokens::status_dot(&live.status);
             let desc = format!(
-                "Health score: **{score}/100** ({})\nStatus: **{}**{}\nCPU  {} ({:.0}%)\nRAM  {} ({:.0}%)\nDisk {} ({:.0}%)\n\nNext: `&ai-vps {}` \u{2022} `&resource-check {}` \u{2022} `&diagnostics {}` (admin).",
+                "\u{1F49A} **{score}/100** \u{2014} {}\n{}\n\n{}\n\n\u{1F50D} **Next steps:** `&ai-vps {}` \u{2022} `&resource-check {}` \u{2022} `&diagnostics {}` (admin)",
                 crate::vps::health::score_label(score),
-                live.status,
-                if missing { " (missing in runtime)" } else { "" },
-                ui::tokens::progress_bar(live.cpu_load_pct(), 10),
-                live.cpu_load_pct(),
-                ui::tokens::progress_bar(live.mem_load_pct(), 10),
-                live.mem_load_pct(),
-                ui::tokens::progress_bar(live.disk_load_pct(), 10),
-                live.disk_load_pct(),
+                ui::tokens::progress_bar(f64::from(score), 15),
+                usage_bars(&live),
                 live.name,
                 live.name,
                 live.name,
+            );
+            let desc = format!(
+                "{desc}\n\n{dot} **{}**{} \u{2022} {}",
+                ui::tokens::status_label(&live.status),
+                if missing {
+                    " \u{2022} \u{26A0} missing in runtime"
+                } else {
+                    ""
+                },
+                specs_line(&live)
             );
             let card = action_notice(
                 &ctx.data,
                 &actor,
                 &live,
                 color,
-                &format!("Health \u{2022} {}", live.name),
+                &format!("\u{1F49A} Health \u{2022} {}", live.name),
                 &desc,
             );
             ctx.respond_private(card).await;
@@ -1006,6 +1099,74 @@ async fn ensure_ssh(ctx: &InteractionCtx, v: &Vps) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_vps() -> Vps {
+        Vps {
+            id: "vps-test1234".into(),
+            name: "web-1".into(),
+            owner_id: 42,
+            node: "local".into(),
+            runtime: "incus".into(),
+            image: "images:debian/12".into(),
+            os: "Debian 12".into(),
+            status: "running".into(),
+            cpu: 2,
+            memory_mb: 8192,
+            disk_gb: 50,
+            ip: None,
+            port: None,
+            meta: "{}".into(),
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_000,
+            expires_at: None,
+            suspended: false,
+            source: "free".into(),
+            cpu_pct: 10.0,
+            mem_pct: 25.0,
+            disk_pct: 40.0,
+        }
+    }
+
+    #[test]
+    fn ram_and_specs_formatting() {
+        assert_eq!(format_ram(8192), "8 GiB");
+        assert_eq!(format_ram(1536), "1536 MiB");
+        assert_eq!(format_ram(512), "512 MiB");
+        assert!(specs_line(&sample_vps()).contains("2 vCPU"));
+        assert!(specs_line(&sample_vps()).contains("8 GiB RAM"));
+        assert!(usage_bars(&sample_vps()).contains("CPU"));
+    }
+
+    #[tokio::test]
+    async fn panel_card_shows_premium_details_without_ip() {
+        // panel_card only needs the brand from Data; build a minimal one.
+        std::env::set_var("DISCORD_TOKEN", "test-token-1234567890");
+        let cfg = std::sync::Arc::new(crate::config::Config::from_env().unwrap());
+        let data = Data {
+            config: cfg,
+            db: crate::db::Db::connect_in_memory().await.unwrap(),
+            runtimes: std::sync::Arc::new(crate::runtime::RuntimeRegistry::new()),
+            redactor: std::sync::Arc::new(crate::security::redaction::Redactor::new()),
+            started_at: chrono::Utc::now(),
+            prefixes: std::sync::Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
+        };
+        let owner = actor(42, Role::VpsUser);
+        let card = panel_card(&data, &owner, &sample_vps(), false);
+        let msg = card.clone().into_message();
+        let json = serde_json::to_string(&msg).unwrap_or_default();
+        assert!(json.contains("web-1"));
+        assert!(json.contains("Running"));
+        assert!(json.contains("Resources"));
+        assert!(json.contains("Live usage"));
+        assert!(json.contains("Health"));
+        // Buttons carry matching emojis.
+        assert!(json.contains("Start"));
+        assert!(json.contains("\u{25B6}"));
+        assert!(json.contains("\u{1F511}"));
+    }
 
     fn actor(user_id: u64, role: Role) -> Actor {
         Actor {

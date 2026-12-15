@@ -438,17 +438,26 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
         .and_then(|raw| raw.parse::<u64>().ok())
         .map(serenity::UserId::new)
         .unwrap_or(ctx.interaction.user.id);
+    // Rebuild the premium DM card: structured title/body keys when parked
+    // by the current code, legacy payload parsing as fallback.
+    let parked_title = ctx.data.db.kv_get(&format!("dm-title:{token}")).await?;
+    let parked_body = ctx.data.db.kv_get(&format!("dm-body:{token}")).await?;
+    let (title, body) = match (parked_title, parked_body) {
+        (Some(t), Some(b)) => (t, b),
+        _ => crate::commands::dm::parse_parked_payload(&payload),
+    };
+    let embed = crate::commands::dm::secret_embed(&title, &body, &ctx.data.config.brand);
     match target
         .direct_message(
             &ctx.serenity.http,
-            serenity::CreateMessage::new().content(&payload),
+            serenity::CreateMessage::new().embed(embed),
         )
         .await
     {
         Ok(_) => {
-            let _ = ctx.data.db.kv_clear(&format!("dm-pending:{token}")).await;
-            let _ = ctx.data.db.kv_clear(&format!("dm-target:{token}")).await;
-            ctx.refuse("Sent! Check your direct messages.").await;
+            let _ = crate::commands::dm::clear_parked(&ctx.data, token).await;
+            ctx.refuse("\u{2705} Sent! Check your direct messages.")
+                .await;
         }
         Err(_) => {
             ctx.refuse(

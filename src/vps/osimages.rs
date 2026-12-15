@@ -24,6 +24,13 @@ pub struct OsImage {
 }
 
 /// The catalog of supported images.
+///
+/// Every entry was verified against the `images:` publisher
+/// (images.linuxcontainers.org) before being listed: alias resolution
+/// succeeds and returns a container image. Debian 11, for example, is
+/// deliberately absent — upstream no longer publishes it at all (only
+/// bookworm/12, trixie/13 and forky/14 remain), so offering it would
+/// fail every install.
 pub fn catalog() -> Vec<OsImage> {
     vec![
         OsImage {
@@ -45,6 +52,15 @@ pub fn catalog() -> Vec<OsImage> {
             kvm: false,
         },
         OsImage {
+            key: "ubuntu-26.04".into(),
+            image: "images:ubuntu/26.04".into(),
+            label: "Ubuntu 26.04 LTS".into(),
+            default_cpu: 2,
+            default_memory_mb: 2048,
+            default_disk_gb: 20,
+            kvm: false,
+        },
+        OsImage {
             key: "debian-12".into(),
             image: "images:debian/12".into(),
             label: "Debian 12".into(),
@@ -54,49 +70,67 @@ pub fn catalog() -> Vec<OsImage> {
             kvm: false,
         },
         OsImage {
-            key: "alpine-3.21".into(),
-            image: "images:alpine/3.21".into(),
-            label: "Alpine 3.21".into(),
+            key: "debian-13".into(),
+            image: "images:debian/13".into(),
+            label: "Debian 13".into(),
             default_cpu: 1,
-            default_memory_mb: 512,
-            default_disk_gb: 5,
+            default_memory_mb: 1024,
+            default_disk_gb: 15,
             kvm: false,
         },
         OsImage {
-            key: "rocky-8".into(),
-            image: "images:rockylinux/8".into(),
-            label: "Rocky Linux 8".into(),
+            key: "rocky-9".into(),
+            image: "images:rockylinux/9".into(),
+            label: "Rocky Linux 9".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
             default_disk_gb: 20,
             kvm: false,
         },
         OsImage {
-            key: "fedora-43".into(),
-            image: "images:fedora/43".into(),
-            label: "Fedora 43".into(),
+            key: "rocky-10".into(),
+            image: "images:rockylinux/10".into(),
+            label: "Rocky Linux 10".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
             default_disk_gb: 20,
             kvm: false,
         },
         OsImage {
-            key: "arch".into(),
+            key: "alma-9".into(),
+            image: "images:almalinux/9".into(),
+            label: "AlmaLinux 9".into(),
+            default_cpu: 2,
+            default_memory_mb: 2048,
+            default_disk_gb: 20,
+            kvm: false,
+        },
+        OsImage {
+            key: "alma-10".into(),
+            image: "images:almalinux/10".into(),
+            label: "AlmaLinux 10".into(),
+            default_cpu: 2,
+            default_memory_mb: 2048,
+            default_disk_gb: 20,
+            kvm: false,
+        },
+        OsImage {
+            key: "kali".into(),
+            image: "images:kali".into(),
+            label: "Kali Linux (rolling)".into(),
+            default_cpu: 2,
+            default_memory_mb: 2048,
+            default_disk_gb: 25,
+            kvm: false,
+        },
+        OsImage {
+            key: "archlinux".into(),
             image: "images:archlinux".into(),
             label: "Arch Linux (rolling)".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
             default_disk_gb: 20,
             kvm: false,
-        },
-        OsImage {
-            key: "windows-server-2022".into(),
-            image: "win-server-2022".into(),
-            label: "Windows Server 2022 (KVM)".into(),
-            default_cpu: 4,
-            default_memory_mb: 8192,
-            default_disk_gb: 60,
-            kvm: true,
         },
     ]
 }
@@ -163,8 +197,44 @@ mod tests {
     fn find_by_key_prefix() {
         assert!(find("ubuntu").is_some());
         assert!(find("UBUNTU-22.04").is_some());
-        assert!(find("alpine-3.21").is_some());
+        assert!(find("rocky-10").is_some());
+        assert!(find("kali").is_some());
+        assert!(find("arch").is_some());
         assert!(find("templeos").is_none());
+    }
+
+    #[test]
+    fn catalog_matches_the_supported_os_list() {
+        let all = catalog();
+        let keys: Vec<&str> = all.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "ubuntu-24.04",
+                "ubuntu-22.04",
+                "ubuntu-26.04",
+                "debian-12",
+                "debian-13",
+                "rocky-9",
+                "rocky-10",
+                "alma-9",
+                "alma-10",
+                "kali",
+                "archlinux",
+            ]
+        );
+        // Every image reference points at the shared `images:` publisher.
+        assert!(catalog().iter().all(|i| i.image.starts_with("images:")));
+    }
+
+    #[test]
+    fn removed_images_are_gone() {
+        // Alpine, Fedora, Rocky 8 and Windows were retired from the
+        // catalog; they must no longer resolve.
+        for gone in ["alpine-3.21", "fedora-43", "rocky-8", "windows-server-2022"] {
+            assert!(find(gone).is_none(), "{gone} should be removed");
+            assert!(resolve(Some(gone)).is_err(), "{gone} should not resolve");
+        }
     }
 
     #[test]
@@ -175,19 +245,21 @@ mod tests {
     }
 
     #[test]
-    fn kvm_images_flagged() {
-        let win = find("windows-server-2022").unwrap();
-        assert!(win.kvm);
+    fn all_catalog_images_run_as_containers() {
+        // The catalog is Linux-only; every image is installable both as
+        // a container and as a VM (publisher ships both variants).
+        assert!(catalog().iter().all(|i| !i.kvm));
         let deb = find("debian-12").unwrap();
         assert!(!deb.kvm);
     }
 
     #[test]
-    fn for_instance_filters_kvm_only_images_for_containers() {
+    fn for_instance_offers_the_whole_catalog_to_both_kinds() {
         let container = for_instance(false);
-        assert!(!container.is_empty());
-        assert!(container.iter().all(|i| !i.kvm));
+        assert_eq!(container.len(), catalog().len());
         let vm = for_instance(true);
-        assert!(vm.iter().any(|i| i.key == "windows-server-2022"));
+        assert_eq!(vm.len(), catalog().len());
+        assert!(vm.iter().any(|i| i.key == "kali"));
+        assert!(vm.iter().any(|i| i.key == "ubuntu-26.04"));
     }
 }

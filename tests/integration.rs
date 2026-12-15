@@ -505,13 +505,13 @@ async fn reinstall_changes_operating_system() {
     .await
     .unwrap();
 
-    // KVM-only images are rejected before touching the live instance.
+    // Removed/unknown images are rejected before touching the live instance.
     let denied = vps::reinstall(
         &data.db,
         &data.runtimes,
         &data.redactor,
         &row,
-        "windows-server-2022",
+        "alpine-3.21",
     )
     .await;
     assert!(denied.is_err());

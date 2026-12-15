@@ -314,11 +314,12 @@ mod tests {
     }
 
     #[test]
-    fn windows_needs_a_vm() {
-        let f = flow().with_virt(false);
-        assert!(f.with_image("windows-server-2022").is_err());
+    fn vm_flow_accepts_catalog_images() {
+        // The catalog is Linux-only now; a VM flow accepts the same
+        // publisher images as a container flow.
         let g = flow().with_virt(true);
-        assert!(g.with_image("windows-server-2022").is_ok());
+        assert!(g.with_image("debian-13").is_ok());
+        assert!(flow().with_virt(true).with_image("kali").is_ok());
     }
 
     #[test]
@@ -359,7 +360,7 @@ mod tests {
             .with_node("local")
             .expect("node")
             .with_virt(true)
-            .with_image("windows-server-2022")
+            .with_image("alma-10")
             .expect("image");
         f.save(&db, &token).await.expect("save");
         let got = CreateFlow::load(&db, &token).await.expect("load");

@@ -193,6 +193,24 @@ pub trait VmRuntime: Send + Sync {
 
     /// Wait until the instance reports an address.
     async fn wait_ip(&self, name: &str, timeout: Duration) -> Result<String>;
+
+    /// Best-effort: make the guest's `/proc/cpuinfo` report exactly
+    /// `cpu` processors, so tools like neofetch show only the allocated
+    /// CPUs. Default is a no-op for backends that already virtualize
+    /// guest-visible hardware correctly.
+    async fn apply_cpuinfo_mask(&self, _name: &str, _cpu: u32) -> Result<()> {
+        Ok(())
+    }
+
+    /// Actual disk bytes used by an instance, when the backend can
+    /// report it. Used to enforce disk quotas on hosts where native
+    /// volume size limits are unavailable (e.g. nested btrfs).
+    /// `Err` means unsupported/unknown and callers must skip enforcement.
+    async fn disk_usage_bytes(&self, _name: &str) -> Result<u64> {
+        Err(AuralixError::runtime(
+            "disk usage reporting unsupported by this backend",
+        ))
+    }
 }
 
 /// Registry mapping node names to runtime implementations.

@@ -95,6 +95,93 @@ impl LxdLikeRuntime {
         let tx = ifaces.iter().map(|i| i.2).sum();
         Ok((rx, tx))
     }
+
+    /// Allocated CPU count from the instance's `limits.cpu` config.
+    async fn cpu_limit(&self, name: &str) -> Result<u32> {
+        let raw = self.run_ok(&["config", "get", name, "limits.cpu"]).await?;
+        parse_cpu_limit(&raw)
+            .ok_or_else(|| AuralixError::runtime(format!("unparsable limits.cpu '{raw}'")))
+    }
+
+    /// True when the instance is a container (not a VM). VMs have their
+    /// own kernel and already report exactly their allocated vCPUs.
+    async fn is_container(&self, name: &str) -> bool {
+        matches!(self.list_raw(Some(name)).await, Ok(list)
+            if list.first().map(|i| !i.kvm).unwrap_or(false))
+    }
+
+    /// Apply the cpuinfo mask after a start/restart, best-effort.
+    async fn mask_after_start(&self, name: &str) {
+        if self.is_container(name).await {
+            if let Ok(cpu) = self.cpu_limit(name).await {
+                let _ = self.apply_cpuinfo_mask(name, cpu).await;
+            }
+        }
+    }
+
+    /// One attempt at writing + bind-mounting the generated cpuinfo
+    /// inside the guest. The generated file lives on the guest rootfs
+    /// (persistent across restarts); the bind mount itself is recreated
+    /// after every start by `apply_cpuinfo_mask`.
+    async fn try_cpuinfo_mask_once(&self, name: &str, content: &str) -> Result<()> {
+        let write = self
+            .exec_stdin(
+                name,
+                &["sh", "-c", "cat > /var/lib/auralix-cpuinfo"],
+                content,
+            )
+            .await?;
+        if !write.ok() {
+            return Err(AuralixError::runtime(format!(
+                "writing guest cpuinfo failed: {}",
+                self.redactor.scrub(&write.tail(200))
+            )));
+        }
+        let mount = self
+            .exec(
+                name,
+                &[
+                    "mount",
+                    "--bind",
+                    "/var/lib/auralix-cpuinfo",
+                    "/proc/cpuinfo",
+                ],
+            )
+            .await?;
+        if !mount.ok() {
+            return Err(AuralixError::runtime(format!(
+                "bind-mounting guest cpuinfo failed: {}",
+                self.redactor.scrub(&mount.tail(200))
+            )));
+        }
+        Ok(())
+    }
+
+    /// Host directory holding this instance's root filesystem on the
+    /// default storage pool, used to measure real disk usage. Returns
+    /// `None` when no candidate path exists (e.g. VM instances).
+    fn volume_dir(&self, name: &str) -> Option<String> {
+        let incus = format!("/var/lib/incus/storage-pools/default/containers/{name}");
+        let lxd_snap = format!("/var/snap/lxd/common/lxd/storage-pools/default/containers/{name}");
+        let lxd_plain = format!("/var/lib/lxd/storage-pools/default/containers/{name}");
+        let mut candidates = Vec::new();
+        match self.kind {
+            RuntimeKind::Incus => candidates.push(incus.clone()),
+            RuntimeKind::Lxd => {
+                candidates.push(lxd_snap.clone());
+                candidates.push(lxd_plain.clone());
+            }
+            RuntimeKind::Mock => {}
+        }
+        for fallback in [incus, lxd_snap, lxd_plain] {
+            if !candidates.contains(&fallback) {
+                candidates.push(fallback);
+            }
+        }
+        candidates
+            .into_iter()
+            .find(|p| std::path::Path::new(p).is_dir())
+    }
 }
 
 struct GuestCounters {
@@ -150,6 +237,11 @@ impl VmRuntime for LxdLikeRuntime {
                 &format!("size={}GiB", spec.disk_gb),
             ])
             .await;
+        // Make the guest see exactly its allocated CPUs (containers
+        // otherwise report every host CPU in /proc/cpuinfo).
+        if !spec.kvm {
+            let _ = self.apply_cpuinfo_mask(&spec.name, spec.cpu).await;
+        }
         self.info(&spec.name).await
     }
 
@@ -160,6 +252,7 @@ impl VmRuntime for LxdLikeRuntime {
 
     async fn start(&self, name: &str) -> Result<()> {
         self.run(&["start", name]).await?;
+        self.mask_after_start(name).await;
         Ok(())
     }
 
@@ -174,6 +267,7 @@ impl VmRuntime for LxdLikeRuntime {
 
     async fn restart(&self, name: &str) -> Result<()> {
         self.run(&["restart", name]).await?;
+        self.mask_after_start(name).await;
         Ok(())
     }
 
@@ -201,15 +295,26 @@ impl VmRuntime for LxdLikeRuntime {
         // `override`, not `set`: the root device is inherited from the
         // profile, and `config device set` refuses to modify
         // profile-provided devices on an individual instance.
-        self.run(&[
-            "config",
-            "device",
-            "override",
-            name,
-            "root",
-            &format!("size={disk_gb}GiB"),
-        ])
-        .await?;
+        // Best-effort like create(): where btrfs qgroups are unusable
+        // the override fails, and the tasks disk-quota guard enforces
+        // the limit instead. CPU/memory above are already applied.
+        let _ = self
+            .run(&[
+                "config",
+                "device",
+                "override",
+                name,
+                "root",
+                &format!("size={disk_gb}GiB"),
+            ])
+            .await;
+        // Refresh the guest-visible CPU count when already running;
+        // a stopped instance gets it on next start.
+        if let Ok(inst) = self.info(name).await {
+            if inst.status == "running" && !inst.kvm {
+                let _ = self.apply_cpuinfo_mask(name, cpu).await;
+            }
+        }
         Ok(())
     }
 
@@ -401,6 +506,58 @@ impl VmRuntime for LxdLikeRuntime {
             tokio::time::sleep(Duration::from_millis(750)).await;
         }
     }
+
+    async fn apply_cpuinfo_mask(&self, name: &str, cpu: u32) -> Result<()> {
+        // Containers share the host kernel, so /proc/cpuinfo would show
+        // every host CPU (or, with lxcfs in nested setups, an empty or
+        // wrongly-filtered list). Replace it with a generated view
+        // containing exactly the allocated processors, renumbered from
+        // 0. Enforcement itself is the cpuset affinity from limits.cpu;
+        // this only fixes what the guest *sees*.
+        if cpu == 0 {
+            return Ok(());
+        }
+        let host = std::fs::read_to_string("/proc/cpuinfo")
+            .map_err(|e| AuralixError::runtime(format!("reading host cpuinfo: {e}")))?;
+        let content = cpuinfo_mask_content(&host, cpu)
+            .ok_or_else(|| AuralixError::runtime("host cpuinfo has no processor blocks"))?;
+        // The guest may still be booting (no exec endpoint yet); retry
+        // briefly before giving up. Callers treat failure as non-fatal.
+        let mut last: Option<AuralixError> = None;
+        for attempt in 0..15 {
+            match self.try_cpuinfo_mask_once(name, &content).await {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+            if attempt + 1 < 15 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+        Err(last.unwrap_or_else(|| AuralixError::runtime("cpuinfo mask failed")))
+    }
+
+    async fn disk_usage_bytes(&self, name: &str) -> Result<u64> {
+        // Incus/LXD do not report container disk usage via the API
+        // (state.disk is empty for containers), so measure the volume
+        // directory on the host directly. `du` allocated blocks are
+        // the right metric: sparse files do not consume quota.
+        let dir = self
+            .volume_dir(name)
+            .ok_or_else(|| AuralixError::runtime("instance volume not found on this host"))?;
+        let out = process::run(
+            "du",
+            &["-s", "--block-size=1", &dir],
+            Duration::from_secs(120),
+        )
+        .await?;
+        if !out.ok() {
+            return Err(AuralixError::runtime(format!(
+                "du failed: {}",
+                self.redactor.scrub(&out.tail(200))
+            )));
+        }
+        parse_du_output(&out.stdout).ok_or_else(|| AuralixError::runtime("unparsable du output"))
+    }
 }
 
 /// Parse `lxc list --format json` output into instances.
@@ -533,6 +690,93 @@ pub fn parse_proxy_devices(yaml: &str) -> Vec<PortMap> {
     maps
 }
 
+/// Build a `/proc/cpuinfo` view with exactly `count` processor blocks
+/// taken from the host template, renumbered `0..count`. Returns `None`
+/// when the host provides no processor blocks.
+pub fn cpuinfo_mask_content(host_cpuinfo: &str, count: u32) -> Option<String> {
+    if count == 0 {
+        return None;
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    for block in host_cpuinfo.split("\n\n") {
+        if !block.lines().any(|l| l.starts_with("processor")) {
+            continue;
+        }
+        let idx = blocks.len();
+        let lines: Vec<String> = block
+            .lines()
+            .map(|l| {
+                if l.starts_with("processor") {
+                    format!("processor\t: {idx}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        blocks.push(lines.join("\n"));
+        if blocks.len() >= count as usize {
+            break;
+        }
+    }
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(format!("{}\n", blocks.join("\n\n")))
+    }
+}
+
+/// Parse an Incus/LXD `limits.cpu` value: a plain count (`"2"`), a
+/// range (`"0-3"`), a list (`"0,2,4"`) or a mix (`"0-1,4"`).
+pub fn parse_cpu_limit(raw: &str) -> Option<u32> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(n) = raw.parse::<u32>() {
+        return if n > 0 { Some(n) } else { None };
+    }
+    let mut total: u32 = 0;
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        if let Some((a, b)) = part.split_once('-') {
+            let a: u32 = a.trim().parse().ok()?;
+            let b: u32 = b.trim().parse().ok()?;
+            if b < a {
+                return None;
+            }
+            total += b - a + 1;
+        } else {
+            part.parse::<u32>().ok()?;
+            total += 1;
+        }
+    }
+    if total > 0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+/// Parse `du -s --block-size=1 <path>` output (first column is bytes).
+pub fn parse_du_output(stdout: &str) -> Option<u64> {
+    stdout
+        .split_whitespace()
+        .next()
+        .and_then(|t| t.parse::<u64>().ok())
+}
+
+/// True when actual disk usage exceeds the allocated quota.
+/// `disk_gb == 0` means "unset" and is never over quota.
+pub fn over_disk_quota(used_bytes: u64, disk_gb: u32) -> bool {
+    if disk_gb == 0 {
+        return false;
+    }
+    used_bytes > (disk_gb as u64) * 1024 * 1024 * 1024
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,5 +841,50 @@ mod tests {
     fn rate_math() {
         assert!((rate_kbps(0, 1024 * 512) - 1024.0).abs() < 0.01);
         assert_eq!(rate_kbps(100, 50), 0.0);
+    }
+
+    #[test]
+    fn cpuinfo_mask_takes_first_blocks_and_renumbers() {
+        let host = "processor\t: 14\nmodel name\t: FakeCPU\n\nprocessor\t: 20\nmodel name\t: FakeCPU\n\nprocessor\t: 21\nmodel name\t: FakeCPU\n";
+        let masked = cpuinfo_mask_content(host, 2).unwrap();
+        assert_eq!(masked.matches("processor").count(), 2);
+        assert!(masked.contains("processor\t: 0\n"));
+        assert!(masked.contains("processor\t: 1\n"));
+        assert!(!masked.contains("processor\t: 21"));
+        assert!(masked.contains("model name\t: FakeCPU"));
+        // Asking for more than the host has yields everything available.
+        let all = cpuinfo_mask_content(host, 8).unwrap();
+        assert_eq!(all.matches("processor").count(), 3);
+        // Zero allocation or empty host view yields nothing to apply.
+        assert!(cpuinfo_mask_content(host, 0).is_none());
+        assert!(cpuinfo_mask_content("", 2).is_none());
+        assert!(cpuinfo_mask_content("no cpus here\n", 2).is_none());
+    }
+
+    #[test]
+    fn cpu_limit_parsing() {
+        assert_eq!(parse_cpu_limit("2"), Some(2));
+        assert_eq!(parse_cpu_limit(" 4 "), Some(4));
+        assert_eq!(parse_cpu_limit("0-3"), Some(4));
+        assert_eq!(parse_cpu_limit("0,2,4"), Some(3));
+        assert_eq!(parse_cpu_limit("0-1,4"), Some(3));
+        assert_eq!(parse_cpu_limit(""), None);
+        assert_eq!(parse_cpu_limit("0"), None);
+        assert_eq!(parse_cpu_limit("abc"), None);
+        assert_eq!(parse_cpu_limit("3-1"), None);
+    }
+
+    #[test]
+    fn du_output_and_quota_math() {
+        assert_eq!(
+            parse_du_output("729055232\t/var/lib/incus/storage-pools/default/containers/x\n"),
+            Some(729_055_232)
+        );
+        assert_eq!(parse_du_output(""), None);
+        assert_eq!(parse_du_output("garbage\n"), None);
+        let gib: u64 = 1024 * 1024 * 1024;
+        assert!(!over_disk_quota(50 * gib, 50));
+        assert!(over_disk_quota(50 * gib + 1, 50));
+        assert!(!over_disk_quota(u64::MAX, 0));
     }
 }

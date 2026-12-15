@@ -143,6 +143,26 @@ pub async fn run(data: &Data) -> Report {
         }
     }
 
+    // 3b. lxcfs: without it, container guests see host-wide RAM/CPU
+    // totals in /proc instead of their allocated limits.
+    if !matches!(data.config.runtime, crate::config::RuntimeKind::Mock) {
+        // Snap-packaged LXD runs its own lxcfs inside the snap mount
+        // namespace (not probeable from here); assume it is present.
+        let snap_lxd = data.config.runtime == crate::config::RuntimeKind::Lxd
+            && data.config.lxd_bin.contains("snap");
+        if snap_lxd || std::path::Path::new("/var/lib/lxcfs/proc/meminfo").exists() {
+            checks.push(CheckResult::ok(
+                "lxcfs",
+                "running (guest resource views are virtualized)",
+            ));
+        } else {
+            checks.push(CheckResult::warn(
+                "lxcfs",
+                "not running — container guests will see host-wide RAM/CPU totals; install and start lxcfs",
+            ));
+        }
+    }
+
     // 4. Network mode validity: runtime kind matches config (always true here,
     //    but the tunnel binaries are advisory).
     if data.config.pinggy_enabled && !crate::network::pinggy::binary_available("pinggy") {

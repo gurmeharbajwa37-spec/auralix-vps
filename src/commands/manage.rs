@@ -932,7 +932,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 return Ok(());
             }
             let tunnel_estimate = if ctx.data.config.pinggy_proxy.is_some() {
-                "about 10\u{2013}35 seconds"
+                "usually 5\u{2013}20 seconds (retries automatically once if the network is slow)"
             } else {
                 "about 5\u{2013}15 seconds"
             };

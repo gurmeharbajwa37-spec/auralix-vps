@@ -25,6 +25,15 @@ use tokio::sync::mpsc;
 use crate::errors::{AuralixError, Result};
 use crate::process;
 
+/// Provider attempt order for one tunnel request: Pinggy first (it is the
+/// only free provider found to reliably serve raw TCP from this host),
+/// retried once — a fresh attempt usually lands on a fresh Tor circuit,
+/// which fixes the intermittent "one slow circuit ate the whole timeout"
+/// failure — then Serveo as a last resort.
+fn provider_attempts() -> [&'static Provider; 3] {
+    [&PINGGY, &PINGGY, &SERVEO]
+}
+
 /// How long a tunnel session may live before it is reaped.
 pub const TUNNEL_TTL_SECS: u64 = 6 * 3600;
 
@@ -143,8 +152,11 @@ const PINGGY: Provider = Provider {
 };
 
 /// Tunnel timeout when a SOCKS5 proxy (e.g. Tor) carries the connection:
-/// circuit building makes the handshake much slower.
-const PROXY_TIMEOUT_SECS: u64 = 35;
+/// circuit building makes the handshake slower than a direct connection,
+/// but a healthy circuit answers in a few seconds. Two attempts at this
+/// timeout beat one long attempt: a congested circuit rarely recovers,
+/// while a retry usually gets a fresh one.
+const PROXY_TIMEOUT_SECS: u64 = 25;
 
 const SERVEO: Provider = Provider {
     name: "Serveo",
@@ -310,8 +322,9 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Start a public tunnel from `local_port` on this host to the internet.
 ///
 /// `key` identifies the tunnel (usually the VPS id) so an existing tunnel
-/// for the same VPS is replaced. Providers are tried in order: Pinggy, then
-/// Serveo. The returned endpoint must only go to the owner (DM).
+/// for the same VPS is replaced. Attempts run in [`provider_attempts`]
+/// order (Pinggy, Pinggy retry, Serveo). The returned endpoint must only
+/// go to the owner (DM).
 pub async fn start_tunnel(
     key: &str,
     local_port: u16,
@@ -319,15 +332,21 @@ pub async fn start_tunnel(
     proxy: Option<&str>,
 ) -> Result<Endpoint> {
     stop_tunnel(key).await;
-    let mut last_error = String::new();
-    for provider in [&PINGGY, &SERVEO] {
+    let mut failures: Vec<String> = Vec::new();
+    for provider in provider_attempts() {
         match start_with(provider, key, local_port, guest_port, proxy).await {
             Ok(endpoint) => return Ok(endpoint),
-            Err(e) => last_error = e.to_string(),
+            Err(e) => failures.push(format!("{}: {e}", provider.name)),
         }
     }
     Err(AuralixError::runtime(format!(
-        "could not open a public tunnel (Pinggy and fallback failed): {last_error}"
+        "could not open a public tunnel ({}): {}",
+        provider_attempts()
+            .iter()
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+            .join(", "),
+        failures.join("; ")
     )))
 }
 
@@ -559,6 +578,13 @@ mod tests {
         assert!(parse_pinggy_endpoint("tcp://localhost:22").is_none());
         assert!(parse_pinggy_endpoint("").is_none());
         assert!(parse_pinggy_endpoint("host.pinggy.link:notaport").is_none());
+    }
+
+    #[test]
+    fn attempts_are_pinggy_pinggy_serveo() {
+        // Pinggy is retried once (fresh Tor circuit) before the fallback.
+        let names: Vec<&str> = provider_attempts().iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["Pinggy", "Pinggy", "Serveo"]);
     }
 
     #[test]

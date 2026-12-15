@@ -1068,7 +1068,7 @@ pub async fn pinggy(
         }
     };
     let tunnel_estimate = if data.config.pinggy_proxy.is_some() {
-        "about 10\u{2013}35 seconds"
+        "usually 5\u{2013}20 seconds (retries automatically once if the network is slow)"
     } else {
         "about 5\u{2013}15 seconds"
     };
@@ -1209,7 +1209,7 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
     // Reconnect the SSH tunnel (port 22), replacing any existing one.
     crate::network::pinggy::stop_tunnel(&row.id).await;
     let reconnect_estimate = if data.config.pinggy_proxy.is_some() {
-        "about 10\u{2013}35 seconds"
+        "usually 5\u{2013}20 seconds (retries automatically once if the network is slow)"
     } else {
         "about 5\u{2013}15 seconds"
     };

@@ -28,7 +28,7 @@ pub fn catalog() -> Vec<OsImage> {
     vec![
         OsImage {
             key: "ubuntu-24.04".into(),
-            image: "ubuntu:24.04".into(),
+            image: "images:ubuntu/24.04".into(),
             label: "Ubuntu 24.04 LTS".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
@@ -37,7 +37,7 @@ pub fn catalog() -> Vec<OsImage> {
         },
         OsImage {
             key: "ubuntu-22.04".into(),
-            image: "ubuntu:22.04".into(),
+            image: "images:ubuntu/22.04".into(),
             label: "Ubuntu 22.04 LTS".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
@@ -46,7 +46,7 @@ pub fn catalog() -> Vec<OsImage> {
         },
         OsImage {
             key: "debian-12".into(),
-            image: "debian:12".into(),
+            image: "images:debian/12".into(),
             label: "Debian 12".into(),
             default_cpu: 1,
             default_memory_mb: 1024,
@@ -54,27 +54,27 @@ pub fn catalog() -> Vec<OsImage> {
             kvm: false,
         },
         OsImage {
-            key: "alpine-3.20".into(),
-            image: "alpine:3.20".into(),
-            label: "Alpine 3.20".into(),
+            key: "alpine-3.21".into(),
+            image: "images:alpine/3.21".into(),
+            label: "Alpine 3.21".into(),
             default_cpu: 1,
             default_memory_mb: 512,
             default_disk_gb: 5,
             kvm: false,
         },
         OsImage {
-            key: "rocky-9".into(),
-            image: "rockylinux:9".into(),
-            label: "Rocky Linux 9".into(),
+            key: "rocky-8".into(),
+            image: "images:rockylinux/8".into(),
+            label: "Rocky Linux 8".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
             default_disk_gb: 20,
             kvm: false,
         },
         OsImage {
-            key: "fedora-40".into(),
-            image: "fedora:40".into(),
-            label: "Fedora 40".into(),
+            key: "fedora-43".into(),
+            image: "images:fedora/43".into(),
+            label: "Fedora 43".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
             default_disk_gb: 20,
@@ -82,8 +82,8 @@ pub fn catalog() -> Vec<OsImage> {
         },
         OsImage {
             key: "arch".into(),
-            image: "archlinux".into(),
-            label: "Arch Linux".into(),
+            image: "images:archlinux".into(),
+            label: "Arch Linux (rolling)".into(),
             default_cpu: 2,
             default_memory_mb: 2048,
             default_disk_gb: 20,
@@ -163,7 +163,7 @@ mod tests {
     fn find_by_key_prefix() {
         assert!(find("ubuntu").is_some());
         assert!(find("UBUNTU-22.04").is_some());
-        assert!(find("alpine-3.20").is_some());
+        assert!(find("alpine-3.21").is_some());
         assert!(find("templeos").is_none());
     }
 

@@ -533,7 +533,7 @@ async fn reinstall_changes_operating_system() {
         .await
         .unwrap();
     assert_eq!(updated.os, "debian-12");
-    assert_eq!(updated.image, "debian:12");
+    assert_eq!(updated.image, "images:debian/12");
     assert_eq!(updated.status, "running");
     assert_eq!(updated.owner_id, 42);
     assert_eq!(updated.cpu, 2);

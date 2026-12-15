@@ -20,13 +20,13 @@ poise = "=0.7.1"
 serenity = { version = "=0.12.5", features = ["cache", "collector", "framework", "utils"] }
 
 # Async runtime
-tokio = { version = "=1.44.2", features = ["full"] }
+tokio = { version = "=1.54.2", features = ["full"] }
 
 # HTTP client (rustls only, no native-tls)
-reqwest = { version = "=0.12.7", default-features = false, features = ["rustls-tls", "json", "charset"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "charset", "http2"] }
 
 # Storage
-sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 
 # Serialization
 serde = { version = "=1.0.230", features = ["derive"] }

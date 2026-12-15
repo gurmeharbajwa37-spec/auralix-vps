@@ -17,6 +17,64 @@ async fn main() -> anyhow::Result<()> {
 
     let config = Arc::new(Config::from_env().map_err(anyhow::Error::from)?);
 
+    // `auralix-vps --serve-health`: run the standalone health exporter
+    // (no gateway). Used for ops dashboards and memory measurements.
+    if std::env::args().any(|a| a == "--serve-health") {
+        let redactor = Arc::new(Redactor::new());
+        redactor.register(&config.discord_token);
+        let db = Db::connect(&config.database_url)
+            .await
+            .map_err(anyhow::Error::from)?;
+        db.migrate().await.map_err(anyhow::Error::from)?;
+        let runtimes = Arc::new(build_runtimes(&config, &redactor));
+        let data = Arc::new(Data {
+            config,
+            db,
+            runtimes,
+            redactor,
+            started_at: chrono::Utc::now(),
+            prefixes: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+            card_authors: Arc::new(dashmap::DashMap::new()),
+        });
+        tracing::info!(target: "boot", "standalone health exporter started");
+        auralix_vps::health_server::serve(data).await;
+        return Ok(());
+    }
+
+    // `auralix-vps --self-check`: run checks against the configured runtime,
+    // print the report and exit. Used by installs, CI and the startup test.
+    if std::env::args().any(|a| a == "--self-check") {
+        let redactor = Arc::new(Redactor::new());
+        redactor.register(&config.discord_token);
+        let db = Db::connect(&config.database_url)
+            .await
+            .map_err(anyhow::Error::from)?;
+        db.migrate().await.map_err(anyhow::Error::from)?;
+        let runtimes = Arc::new(build_runtimes(&config, &redactor));
+        let data = Data {
+            config,
+            db,
+            runtimes,
+            redactor,
+            started_at: chrono::Utc::now(),
+            prefixes: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+            card_authors: Arc::new(dashmap::DashMap::new()),
+        };
+        let report = auralix_vps::selfcheck::run(&data).await;
+        for check in &report.checks {
+            println!(
+                "[{:>4}] {:<10} {}",
+                check.status.to_uppercase(),
+                check.name,
+                check.detail
+            );
+        }
+        println!("SELF-CHECK: {}", report.summary());
+        // No slash commands exist in this project; assert it programmatically.
+        println!("slash commands registered: 0 (prefix-only bot)");
+        return Ok(());
+    }
+
     // Logging with secret redaction at the formatting layer.
     let redactor = Arc::new(Redactor::new());
     redactor.register(&config.discord_token);

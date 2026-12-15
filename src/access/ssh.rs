@@ -75,6 +75,13 @@ pub async fn remove_key(pool: &SqlitePool, vps_id: &str, fingerprint: &str) -> R
 /// Compose the SSH connection block shown to the user (via DM when secret).
 pub fn ssh_block(vps: &Vps, port: u16, user: &str) -> String {
     let host = vps.ip.clone().unwrap_or_else(|| "<pending-ip>".into());
+    ssh_block_for_host(&host, port, user)
+}
+
+/// Compose the SSH connection block for an explicit host (e.g. the bot
+/// host's public IP in direct tunnel mode, where the container's private
+/// IP is unreachable from Termius).
+pub fn ssh_block_for_host(host: &str, port: u16, user: &str) -> String {
     format!("ssh {user}@{host} -p {port}")
 }
 
@@ -119,7 +126,8 @@ fi
 "#;
 
 /// Make sure an SSH server is installed, configured for root password login
-/// and listening inside the guest (required for Termius/Pinggy). Idempotent.
+/// and listening inside the guest (required for Termius via a direct
+/// public address or a tunnel). Idempotent.
 pub async fn ensure_ssh_server(runtime: &dyn crate::runtime::VmRuntime, vps: &Vps) -> Result<()> {
     if runtime.kind() == crate::config::RuntimeKind::Mock {
         return Ok(());

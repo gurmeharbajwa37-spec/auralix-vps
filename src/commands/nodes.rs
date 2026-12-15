@@ -267,7 +267,7 @@ pub async fn node_capabilities(ctx: Context<'_>, name: Option<String>) -> Result
     match crate::nodes::get(data.db.pool(), &name).await? {
         Some(n) => {
             let desc = format!(
-                "Kind: {}\nRuntime: {}\nTags: {}\nKVM: {}\nTunnels: pinggy={}, cloudflared={}",
+                "Kind: {}\nRuntime: {}\nTags: {}\nKVM: {}\nTunnels: mode={}, pinggy-fallback={}, cloudflared={}",
                 n.kind,
                 n.runtime,
                 if n.tags.is_empty() {
@@ -280,6 +280,7 @@ pub async fn node_capabilities(ctx: Context<'_>, name: Option<String>) -> Result
                 } else {
                     "supported"
                 },
+                data.config.tunnel_mode(),
                 data.config.pinggy_enabled,
                 data.config.cloudflared_enabled,
             );

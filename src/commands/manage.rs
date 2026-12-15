@@ -1,7 +1,7 @@
 //! Unified `&manage` panel.
 //!
 //! `&manage` / `&manage <vps>` opens a button panel for the author's own
-//! instance: start, stop, restart, reinstall, SSH, SSHX, Pinggy, status and
+//! instance: start, stop, restart, reinstall, SSH, SSHX, Tunnel, status and
 //! health. Bot admins may target another user with `&manage @user` (or
 //! `&manage <vps> @user`) and get an admin-only Delete button. Every component
 //! handler re-checks ownership, so custom ids cannot be used to touch another
@@ -698,27 +698,47 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ))
             .await;
             ensure_ssh(ctx, &vps_row).await;
-            let password = match crate::access::password::ensure_password(
-                ctx.data.db.pool(),
-                &ctx.data.redactor,
-                &vps_row.id,
-                "root",
-            )
-            .await
-            {
-                Ok(pw) => pw,
-                Err(e) => {
-                    fail_notice(ctx, &vps_row.id, "SSH failed", &e, true).await;
-                    return Ok(());
+            // Direct mode: allocate/reuse the stable host→guest 22 forward
+            // and DM the Termius-ready public address (container IPs are
+            // unreachable from outside). open_tunnel also syncs the guest
+            // root password with the stored one.
+            let body = if ctx.data.config.public_host.is_some() {
+                match crate::commands::access::open_tunnel(&ctx.data, &vps_row, 22).await {
+                    Ok((endpoint, pw)) => dm::tunnel_dm_body(
+                        &vps_row.name,
+                        &endpoint.to_string(),
+                        &endpoint.provider,
+                        22,
+                        pw.as_deref(),
+                    ),
+                    Err(e) => {
+                        fail_notice(ctx, &vps_row.id, "SSH failed", &e, true).await;
+                        return Ok(());
+                    }
                 }
+            } else {
+                let password = match crate::access::password::ensure_password(
+                    ctx.data.db.pool(),
+                    &ctx.data.redactor,
+                    &vps_row.id,
+                    "root",
+                )
+                .await
+                {
+                    Ok(pw) => pw,
+                    Err(e) => {
+                        fail_notice(ctx, &vps_row.id, "SSH failed", &e, true).await;
+                        return Ok(());
+                    }
+                };
+                let port = crate::access::ssh::ssh_port(&vps_row);
+                format!(
+                    "SSH for **{}**\n\n`{}`\nUser: `root`\nPassword: `{password}`\n\nPort forwards: `&ports {}`",
+                    vps_row.name,
+                    crate::access::ssh::ssh_block(&vps_row, port, "root"),
+                    vps_row.name,
+                )
             };
-            let port = crate::access::ssh::ssh_port(&vps_row);
-            let body = format!(
-                "SSH for **{}**\n\n`{}`\nUser: `root`\nPassword: `{password}`\n\nPort forwards: `&ports {}`",
-                vps_row.name,
-                crate::access::ssh::ssh_block(&vps_row, port, "root"),
-                vps_row.name,
-            );
             let dm = dm::dm_or_park(
                 &ctx.serenity.http,
                 &ctx.data,
@@ -844,13 +864,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
         }
         "pinggy" => {
-            if !ctx.data.config.pinggy_enabled {
-                ctx.refuse("Pinggy is disabled in config.").await;
+            if !ctx.data.config.tunnels_enabled() {
+                ctx.refuse("Tunnels are disabled in config.").await;
                 return Ok(());
             }
-            if !crate::network::pinggy::available() {
+            if ctx.data.config.needs_tunnel_client() && !crate::network::pinggy::available() {
                 let desc = format!(
-                    "The `ssh` tunnel client is not installed on this host, so no tunnel can start for **{}** yet.\n\nAn admin can install `openssh-client`; then press **Pinggy** again.",
+                    "The `ssh` tunnel client is not installed on this host, so no tunnel can start for **{}** yet.\n\nAn admin can install `openssh-client`; then press **Tunnel** again.",
                     vps_row.name
                 );
                 let card = action_notice(
@@ -858,7 +878,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     &actor,
                     &vps_row,
                     ui::tokens::WARNING,
-                    "Pinggy tunnel unavailable",
+                    "Tunnel unavailable",
                     &desc,
                 );
                 ctx.respond_private(card).await;
@@ -876,14 +896,23 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .filter(|port| *port != 22)
                     .map(|port| (port, p.protocol.clone()))
             }));
+            let direct = ctx.data.config.tunnel_mode() == "direct";
+            let picker_desc = if direct {
+                format!(
+                    "Pick what to expose on **{}**. **SSH (port 22)** is for connecting from Termius at your server's direct public address; it is sent to your DMs only and never expires.",
+                    vps_row.name
+                )
+            } else {
+                format!(
+                    "Pick what to expose on **{}** through Pinggy. **SSH (port 22)** is for connecting from Termius; the public address is sent to your DMs only.",
+                    vps_row.name
+                )
+            };
             let card = ui::Card::new()
                 .embed(|_e| {
                     ui::card::base_embed(
-                        "Pinggy tunnel",
-                        format!(
-                            "Pick what to expose on **{}** through Pinggy. **SSH (port 22)** is for connecting from Termius; the public address is sent to your DMs only.",
-                            vps_row.name
-                        ),
+                        "Tunnel",
+                        picker_desc,
                         ui::tokens::INFO,
                         "manage",
                         &ctx.data.config.brand,
@@ -910,7 +939,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             };
             let protocol = protocol.to_string();
             if protocol != "tcp" {
-                ctx.refuse("Pinggy tunnels are TCP only.").await;
+                ctx.refuse("Tunnels are TCP only.").await;
                 return Ok(());
             }
             // Port 22 (Termius SSH) is always allowed; other ports must be
@@ -927,18 +956,33 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     return Ok(());
                 }
             }
-            if !ctx.data.config.pinggy_enabled {
-                ctx.refuse("Pinggy is disabled in config.").await;
+            if !ctx.data.config.tunnels_enabled() {
+                ctx.refuse("Tunnels are disabled in config.").await;
                 return Ok(());
             }
-            let tunnel_estimate = if ctx.data.config.pinggy_proxy.is_some() {
+            let direct = ctx.data.config.tunnel_mode() == "direct";
+            let tunnel_estimate = if direct {
+                "about 5\u{2013}15 seconds (first SSH setup can take longer)"
+            } else if ctx.data.config.pinggy_proxy.is_some() {
                 "usually 5\u{2013}20 seconds (retries automatically once if the network is slow)"
             } else {
                 "about 5\u{2013}15 seconds"
             };
             let tunnel_desc = if port == 22 {
+                if direct {
+                    format!(
+                        "Setting up SSH in **{}** (if needed), then confirming your direct public Termius address. It arrives by DM.",
+                        vps_row.name
+                    )
+                } else {
+                    format!(
+                        "Setting up SSH in **{}** (if needed), forwarding it, then connecting to Pinggy to get your public Termius address. The address arrives by DM.",
+                        vps_row.name
+                    )
+                }
+            } else if direct {
                 format!(
-                    "Setting up SSH in **{}** (if needed), forwarding it, then connecting to Pinggy to get your public Termius address. The address arrives by DM.",
+                    "Publishing port **{port}** of **{}** on this host's public address. It arrives by DM.",
                     vps_row.name
                 )
             } else {
@@ -947,10 +991,15 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     vps_row.name
                 )
             };
+            let busy_title = if direct {
+                "\u{1F517} Opening direct tunnel\u{2026}"
+            } else {
+                "\u{1F517} Connecting Pinggy tunnel\u{2026}"
+            };
             ctx.begin_private(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F517} Connecting Pinggy tunnel\u{2026}",
+                busy_title,
                 &tunnel_desc,
                 tunnel_estimate,
             ))
@@ -975,7 +1024,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         pw.as_deref(),
                     );
                     let title = if port == 22 {
-                        "Pinggy tunnel — Termius SSH"
+                        if direct {
+                            "Direct SSH address — Termius"
+                        } else {
+                            "Pinggy tunnel — Termius SSH"
+                        }
+                    } else if direct {
+                        "Direct tunnel"
                     } else {
                         "Pinggy tunnel"
                     };
@@ -983,14 +1038,15 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         .await
                     {
                         Ok(None) => {
+                            let word = if direct { "address" } else { "tunnel" };
                             let desc = if port == 22 {
                                 format!(
-                                    "A public SSH tunnel to **{}** is live. Paste the Termius host, port and login from your DMs. I never post the address here.",
+                                    "A public SSH {word} to **{}** is live. Paste the Termius host, port and login from your DMs. I never post the address here.",
                                     vps_row.name
                                 )
                             } else {
                                 format!(
-                                    "A public tunnel to port **{port}** on **{}** is live. The address was sent to your DMs only.",
+                                    "A public {word} to port **{port}** on **{}** is live. The address was sent to your DMs only.",
                                     vps_row.name
                                 )
                             };
@@ -999,14 +1055,19 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 &actor,
                                 &vps_row,
                                 ui::tokens::SUCCESS,
-                                "Pinggy tunnel live",
+                                if direct {
+                                    "Tunnel live"
+                                } else {
+                                    "Pinggy tunnel live"
+                                },
                                 &desc,
                             );
                             ctx.edit_private(card).await;
                         }
                         Ok(Some(token)) => {
                             let desc = format!(
-                                "A Pinggy tunnel for **{}** is live, but I could not DM you the address, so I did not post it here.\n\nEnable **Direct messages from server members**, then press **Retry DM**.",
+                                "A {} for **{}** is live, but I could not DM you the address, so I did not post it here.\n\nEnable **Direct messages from server members**, then press **Retry DM**.",
+                                if direct { "direct address" } else { "Pinggy tunnel" },
                                 vps_row.name
                             );
                             let mut rows =
@@ -1026,11 +1087,11 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             ctx.edit_private(card).await;
                         }
                         Err(e) => {
-                            fail_notice(ctx, &vps_row.id, "Pinggy failed", &e, true).await;
+                            fail_notice(ctx, &vps_row.id, "Tunnel failed", &e, true).await;
                         }
                     }
                 }
-                Err(e) => fail_notice(ctx, &vps_row.id, "Pinggy failed", &e, true).await,
+                Err(e) => fail_notice(ctx, &vps_row.id, "Tunnel failed", &e, true).await,
             }
         }
         "status" => {

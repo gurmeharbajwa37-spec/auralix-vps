@@ -1,7 +1,17 @@
-//! Public TCP tunnel management (Pinggy first, Serveo fallback).
+//! Public TCP tunnel management (direct host exposure first, Pinggy
+//! fallback).
 //!
-//! A tunnel is a long-lived `ssh -T` session to a tunnel edge with a remote
-//! forward (`-R 0:127.0.0.1:<local_port>`). Pinggy's free TCP endpoint
+//! Preferred mode — **direct**: when the bot host has a dedicated public
+//! IP/hostname (`AURALIX_PUBLIC_HOST`), no third-party tunnel is used at
+//! all. The runtime's host→guest port forward already listens on all host
+//! interfaces, so the public endpoint is simply
+//! `<public_host>:<allocated_host_port>`: free, unlimited across VPSs,
+//! stable across restarts, and no expiry. See
+//! [`Endpoint::direct`].
+//!
+//! Fallback mode — **Pinggy/Serveo**: a long-lived `ssh -T` session to a
+//! tunnel edge with a remote forward (`-R 0:127.0.0.1:<local_port>`).
+//! Pinggy's free TCP endpoint
 //! (`tcp@free.pinggy.io`) answers with a `tcp://<host>.pinggy.link:<port>`
 //! address; Serveo's free TCP forwarding (`ssh -R 0:... serveo.net`) is used
 //! automatically when Pinggy cannot be reached from this host. The public
@@ -40,12 +50,30 @@ pub const TUNNEL_TTL_SECS: u64 = 6 * 3600;
 /// A public tunnel endpoint (`host:port`) handed to users for Termius etc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Endpoint {
-    /// Tunnel provider (`Pinggy` or `Serveo`).
+    /// Tunnel provider (`Direct`, `Pinggy` or `Serveo`).
     pub provider: String,
     /// Public hostname clients connect to.
     pub host: String,
     /// Public TCP port clients connect to.
     pub port: u16,
+}
+
+impl Endpoint {
+    /// Endpoint for direct exposure on a host with a dedicated public
+    /// IP/hostname: the runtime forward already listens on the host's
+    /// ports, so no tunnel process is needed.
+    pub fn direct(host: &str, port: u16) -> Self {
+        Self {
+            provider: "Direct".to_string(),
+            host: host.to_string(),
+            port,
+        }
+    }
+
+    /// Whether this endpoint came from direct host exposure.
+    pub fn is_direct(&self) -> bool {
+        self.provider == "Direct"
+    }
 }
 
 impl fmt::Display for Endpoint {
@@ -503,6 +531,16 @@ pub fn active_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_endpoint_uses_public_host_and_allocated_port() {
+        let ep = Endpoint::direct("203.0.113.10", 20176);
+        assert!(ep.is_direct());
+        assert_eq!(ep.provider, "Direct");
+        assert_eq!(ep.to_string(), "203.0.113.10:20176");
+        let by_name = Endpoint::direct("vps.example.com", 22444);
+        assert_eq!(by_name.to_string(), "vps.example.com:22444");
+    }
 
     #[test]
     fn pinggy_args_target_free_tcp_endpoint() {

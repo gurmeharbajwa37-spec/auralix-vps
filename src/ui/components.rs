@@ -184,7 +184,7 @@ pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::C
             .label("\u{1F310} SSHX")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:pinggy:{vps_id}"))
-            .label("\u{1F517} Pinggy")
+            .label("\u{1F517} Tunnel")
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
             .label("\u{1F4CA} Status")
@@ -295,7 +295,8 @@ pub fn manage_delete_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow
     ])]
 }
 
-/// Port picker for the Pinggy tunnel button.
+/// Port picker for the Tunnel button (direct on public-IP hosts,
+/// Pinggy fallback otherwise; custom id keeps the legacy `pinggypick`).
 pub fn manage_pinggy_select(vps_id: &str, ports: &[(u16, String)]) -> serenity::CreateActionRow {
     let options: Vec<serenity::CreateSelectMenuOption> = ports
         .iter()
@@ -314,7 +315,7 @@ pub fn manage_pinggy_select(vps_id: &str, ports: &[(u16, String)]) -> serenity::
             format!("aur:manage:pinggypick:{vps_id}"),
             serenity::CreateSelectMenuKind::String { options },
         )
-        .placeholder("Select the port to expose with Pinggy"),
+        .placeholder("Select the port to expose"),
     )
 }
 

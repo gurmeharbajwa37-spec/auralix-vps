@@ -92,6 +92,16 @@ pub struct Config {
     /// Optional internal health endpoint.
     pub health_enabled: bool,
     pub health_bind: String,
+    /// Public host (IP or hostname) of this bot host.
+    ///
+    /// When set, SSH/port exposure needs no third-party tunnel service at
+    /// all: each guest port is forwarded to a stable high host port
+    /// (20000–60000) that Incus already listens on, and users connect
+    /// straight to `<public_host>:<allocated_port>` (e.g. in Termius).
+    /// This scales to any number of VPS/users, costs nothing, and the
+    /// address never expires. Set `AURALIX_PINGGY_ENABLED=false` then if
+    /// you do not want the Pinggy fallback enabled.
+    pub public_host: Option<String>,
     /// Tunnel helpers.
     pub pinggy_enabled: bool,
     /// Optional SOCKS5 `host:port` (e.g. a local Tor proxy `127.0.0.1:9050`)
@@ -173,6 +183,10 @@ impl Config {
             openai_model: env_str("AURALIX_OPENAI_MODEL", "gpt-4o-mini"),
             health_enabled: env_bool("AURALIX_HEALTH_ENABLED", false),
             health_bind,
+            public_host: std::env::var("AURALIX_PUBLIC_HOST")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             pinggy_enabled: env_bool("AURALIX_PINGGY_ENABLED", true),
             pinggy_proxy: std::env::var("AURALIX_PINGGY_PROXY")
                 .ok()
@@ -197,6 +211,13 @@ impl Config {
             return Err(AuralixError::Config(
                 "AURALIX_GLOBAL_SLOT_CAP must be >= 1".into(),
             ));
+        }
+        if let Some(host) = &self.public_host {
+            if !validate_public_host(host) {
+                return Err(AuralixError::Config(
+                    "AURALIX_PUBLIC_HOST must be a bare hostname or IPv4 address (no scheme, port or spaces), e.g. 203.0.113.10 or vps.example.com".into(),
+                ));
+            }
         }
         if let Some(proxy) = &self.pinggy_proxy {
             let valid = proxy.split_once(':').is_some_and(|(host, port)| {
@@ -232,6 +253,79 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Active tunnel mode: `"direct"` when a public host IP/hostname is
+    /// configured (recommended; unlimited, free, permanent addresses),
+    /// otherwise `"pinggy"` when the free Pinggy fallback is enabled,
+    /// otherwise `"disabled"`.
+    pub fn tunnel_mode(&self) -> &'static str {
+        if self.public_host.is_some() {
+            "direct"
+        } else if self.pinggy_enabled {
+            "pinggy"
+        } else {
+            "disabled"
+        }
+    }
+
+    /// Whether any public tunnel exposure is available.
+    pub fn tunnels_enabled(&self) -> bool {
+        self.tunnel_mode() != "disabled"
+    }
+
+    /// Whether the tunnel client binary is even needed. Direct mode only
+    /// needs the runtime's host→guest forward, never an `ssh` tunnel
+    /// process, so a missing `ssh` client must not block it.
+    pub fn needs_tunnel_client(&self) -> bool {
+        self.tunnel_mode() == "pinggy"
+    }
+}
+
+/// Validate a bare public hostname or IPv4 address for
+/// `AURALIX_PUBLIC_HOST`: no scheme, port, brackets, whitespace or
+/// underscores; labels are alphanumeric/hyphen and dot-separated.
+pub fn validate_public_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.starts_with('.')
+        || host.ends_with('.')
+        || host.starts_with('-')
+        || host.ends_with('-')
+        || host.contains("..")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+/// Whether a configured public host looks local/private and therefore
+/// probably unreachable for remote Termius users (used by self-check).
+pub fn looks_local_or_private(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    if h == "localhost"
+        || h.starts_with("127.")
+        || h.starts_with("10.")
+        || h.starts_with("192.168.")
+    {
+        return true;
+    }
+    if let Some(second) = h
+        .split('.')
+        .nth(1)
+        .and_then(|part| part.parse::<u32>().ok())
+    {
+        if h.starts_with("172.") && (16..=31).contains(&second) {
+            return true;
+        }
+    }
+    h == "0.0.0.0"
 }
 
 fn env_str(key: &str, default: &str) -> String {
@@ -268,6 +362,36 @@ mod tests {
         assert_eq!(RuntimeKind::parse("LXD").unwrap(), RuntimeKind::Lxd);
         assert_eq!(RuntimeKind::parse("incus").unwrap(), RuntimeKind::Incus);
         assert!(RuntimeKind::parse("docker").is_err());
+    }
+
+    #[test]
+    fn public_host_validation() {
+        assert!(validate_public_host("203.0.113.10"));
+        assert!(validate_public_host("vps.example.com"));
+        assert!(validate_public_host("node-1.example.com"));
+        assert!(validate_public_host("xn--nxasmq6b.example.com"));
+        assert!(!validate_public_host(""));
+        assert!(!validate_public_host("http://203.0.113.10"));
+        assert!(!validate_public_host("203.0.113.10:20176"));
+        assert!(!validate_public_host("203.0.113.10:22"));
+        assert!(!validate_public_host("has space.example.com"));
+        assert!(!validate_public_host("[::1]"));
+        assert!(!validate_public_host("under_score.example.com"));
+        assert!(!validate_public_host("-bad.example.com"));
+        assert!(!validate_public_host("bad-.example.com"));
+        assert!(!validate_public_host("a..b"));
+    }
+
+    #[test]
+    fn local_or_private_detection() {
+        assert!(looks_local_or_private("127.0.0.1"));
+        assert!(looks_local_or_private("localhost"));
+        assert!(looks_local_or_private("10.56.163.93"));
+        assert!(looks_local_or_private("192.168.1.5"));
+        assert!(looks_local_or_private("172.20.0.5"));
+        assert!(!looks_local_or_private("172.32.0.5"));
+        assert!(!looks_local_or_private("203.0.113.10"));
+        assert!(!looks_local_or_private("vps.example.com"));
     }
 
     #[test]

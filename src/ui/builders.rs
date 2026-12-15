@@ -91,7 +91,7 @@ pub fn progress(section: &str, brand: &str, title: &str, stage: &str, pct: f64) 
 
 /// In-progress ("busy") card shown *before* a long operation starts, so the
 /// user always sees a message that matches what is actually happening —
-/// e.g. "🔗 Connecting Pinggy tunnel…" with an honest time estimate —
+/// e.g. "🔗 Opening direct tunnel…" with an honest time estimate —
 /// instead of Discord's generic "bot is thinking…" or silence. Callers
 /// edit this same message with the final result card when done.
 pub fn busy(section: &str, brand: &str, title: &str, description: &str, estimate: &str) -> Card {

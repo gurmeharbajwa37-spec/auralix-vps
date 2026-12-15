@@ -165,10 +165,33 @@ pub async fn run(data: &Data) -> Report {
 
     // 4. Network mode validity: runtime kind matches config (always true here,
     //    but the tunnel binaries are advisory).
-    if data.config.pinggy_enabled && !crate::network::pinggy::binary_available("ssh") {
+    if let Some(public_host) = &data.config.public_host {
+        if crate::config::looks_local_or_private(public_host) {
+            checks.push(CheckResult::warn(
+                "tunnels",
+                "direct mode is on but AURALIX_PUBLIC_HOST looks local/private — remote Termius users likely cannot reach it; set the host's real public IP/hostname",
+            ));
+        } else {
+            checks.push(CheckResult::ok(
+                "tunnels",
+                "direct mode: users connect to this host's public IP on allocated ports 20000-60000 (open that range in the host firewall and cloud security group)",
+            ));
+        }
+        if data.config.pinggy_enabled
+            && data.config.pinggy_proxy.is_some()
+            && !data.config.needs_tunnel_client()
+        {
+            // Harmless in direct mode, but worth telling the operator the
+            // proxy/env is now dead config so they can tidy it later.
+            checks.push(CheckResult::warn(
+                "tunnels-proxy",
+                "direct mode is active, so AURALIX_PINGGY_PROXY and the Pinggy fallback are unused; set AURALIX_PINGGY_ENABLED=false if you do not need them",
+            ));
+        }
+    } else if data.config.pinggy_enabled && !crate::network::pinggy::binary_available("ssh") {
         checks.push(CheckResult::warn(
             "tunnels",
-            "pinggy enabled but the ssh client is missing — tunnel commands will fail (install openssh-client)",
+            "pinggy enabled but the ssh client is missing — tunnel commands will fail (install openssh-client), or set AURALIX_PUBLIC_HOST for direct mode",
         ));
     } else if data.config.pinggy_enabled
         && data.config.pinggy_proxy.is_some()

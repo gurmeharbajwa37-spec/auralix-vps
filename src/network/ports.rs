@@ -61,8 +61,19 @@ pub async fn add_port(
     Ok(map)
 }
 
+/// Key remembering the allocated host port for a tunnel forward. The
+/// `pinggy-fwd:` prefix is legacy (direct mode reuses the same forwards);
+/// changing it would orphan every existing allocation and renumber users.
 fn forward_key(vps_id: &str, guest_port: u16) -> String {
     format!("pinggy-fwd:{vps_id}:{guest_port}")
+}
+
+/// The host port previously allocated for a VPS guest port, if any.
+/// Read-only: unlike [`ensure_tunnel_forward`] this never allocates.
+pub async fn saved_forward_port(pool: &SqlitePool, vps_id: &str, guest_port: u16) -> Option<u16> {
+    kv_get(pool, &forward_key(vps_id, guest_port))
+        .await
+        .and_then(|saved| saved.trim().parse::<u16>().ok())
 }
 
 async fn kv_get(pool: &SqlitePool, key: &str) -> Option<String> {

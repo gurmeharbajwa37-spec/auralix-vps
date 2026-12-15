@@ -37,8 +37,8 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 | terminal (web terminal) | done | token-based link, 30 min TTL, DM-delivered |
 | shareable terminal session | done | real `sshx.io` link via host `sshx` CLI on Linux guests (link DM-only, 30 min TTL); token link fallback when binary is absent |
 | share-user / share-ruser / whitelist | done | whitelist table drives shared management |
-| pinggy / reconnect-pinggy | done | real public TCP tunnel via system `ssh` to Pinggy's free TCP endpoint (`tcp@free.pinggy.io`, Serveo fallback); `&pinggy <name>` exposes guest SSH (installs/configures sshd, host→guest 22 forward) and DMs the Termius host/port + root login; address never posted in channels or audit logs; requires host egress to the tunnel edge |
-| tunnel-status | done | binary presence + enablement per tunnel type |
+| pinggy / tunnel / reconnect-pinggy | done | preferred **direct mode** when `AURALIX_PUBLIC_HOST` is set (dedicated-IP hosts): Termius connects straight to `<public_host>:<allocated 20000–60000 port>` — free, unlimited across VPSs, stable, no expiry; `&ssh` and the manage 🔗 Tunnel button allocate/reuse the stable host→guest forward and DM the address + root login (address never posted in channels/audit). Pinggy free TCP via system `ssh` (Serveo fallback) remains only for hosts without a public IP; its addresses expire (~60 min) |
+| tunnel-status | done | active mode (direct/pinggy/disabled), allocated-forward state, binary presence |
 | cloudflare-status / cloudflare-fix | done | probe via `cloudflared --version` |
 | ports / ports-add-user / ports-remove-user | done | proxy devices in runtime, reserved-port rules |
 | ports-revoke / repair-ports | done | admin revoke per user; device re-creation |

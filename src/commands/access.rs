@@ -50,6 +50,88 @@ pub async fn ssh_cmd(
     };
     match load_vps(&ctx, &name).await {
         Ok(row) => {
+            // Direct mode (dedicated public host IP): `&ssh` allocates/reuses
+            // the stable host→guest 22 forward and DMs the Termius-ready
+            // public address plus the synced root password. This is the
+            // path Termius users actually need; the legacy block below uses
+            // the container's private IP, which only works on the host LAN.
+            if data.config.public_host.is_some() {
+                let handle = send_card(
+                    ctx,
+                    ui::busy(
+                        "access",
+                        brand,
+                        "\u{1F511} Preparing SSH access\u{2026}",
+                        &format!(
+                            "Making sure SSH is running in **{}** and confirming your direct Termius address on this host, then sending your login by DM.",
+                            row.name
+                        ),
+                        "about 5\u{2013}20 seconds (longer the first time, while OpenSSH installs)",
+                    ),
+                )
+                .await?;
+                match open_tunnel(data, &row, 22).await {
+                    Ok((endpoint, pw)) => {
+                        let body = crate::commands::dm::tunnel_dm_body(
+                            &row.name,
+                            &endpoint.to_string(),
+                            &endpoint.provider,
+                            22,
+                            pw.as_deref(),
+                        );
+                        match deliver_secret(ctx, "SSH access", &body).await {
+                            Ok(_) => {
+                                handle
+                                    .edit(
+                                        ctx,
+                                        ui::success(
+                                            "access",
+                                            brand,
+                                            "SSH details sent",
+                                            &format!(
+                                                "Your direct Termius address for **{}** was sent to your DMs.",
+                                                row.name
+                                            ),
+                                        )
+                                        .into_reply(),
+                                    )
+                                    .await?;
+                            }
+                            Err(e) => {
+                                handle
+                                    .edit(
+                                        ctx,
+                                        ui::error(
+                                            "access",
+                                            brand,
+                                            &e.to_string(),
+                                            "Retry in a moment.",
+                                            "AUR-E-RTM",
+                                        )
+                                        .into_reply(),
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        handle
+                            .edit(
+                                ctx,
+                                ui::error(
+                                    "access",
+                                    brand,
+                                    &e.to_string(),
+                                    "Start the VPS first (`&start`), then retry.",
+                                    "AUR-E-RTM",
+                                )
+                                .into_reply(),
+                            )
+                            .await?;
+                    }
+                }
+                return Ok(());
+            }
             let handle = send_card(
                 ctx,
                 ui::busy(
@@ -185,9 +267,16 @@ async fn ensure_ssh_ready(
 }
 
 /// Open a public tunnel to a guest port and return the endpoint (plus the
-/// root password for SSH tunnels). Shared by `&pinggy`, `&reconnect-pinggy`
-/// and the manage panel Pinggy button. The endpoint is a secret: callers
-/// must deliver it by DM only and never log or audit it.
+/// root password for SSH tunnels). Shared by `&pinggy`, `&tunnel`,
+/// `&reconnect-pinggy`, `&ssh` (direct mode) and the manage panel Tunnel
+/// button.
+///
+/// Mode selection: when `AURALIX_PUBLIC_HOST` is configured the endpoint
+/// is **direct** — the already-listening-all-interfaces host→guest forward
+/// is used as-is, so no tunnel process is started, any number of VPSs can
+/// be exposed at once, and the address is stable. Otherwise the free
+/// Pinggy/Serveo SSH-tunnel fallback is used. The endpoint is a secret:
+/// callers must deliver it by DM only and never log or audit it.
 pub(crate) async fn open_tunnel(
     data: &crate::commands::Data,
     row: &crate::vps::models::Vps,
@@ -214,13 +303,20 @@ pub(crate) async fn open_tunnel(
         guest_port,
     )
     .await?;
-    let endpoint = crate::network::pinggy::start_tunnel(
-        &row.id,
-        map.host_port,
-        guest_port,
-        data.config.pinggy_proxy.as_deref(),
-    )
-    .await?;
+    let endpoint = if let Some(public_host) = data.config.public_host.as_deref() {
+        // Direct: Incus proxy device is already listening on <host>:<port>.
+        // Nothing to spawn, nothing to expire, nothing to rate-limit.
+        crate::network::pinggy::stop_tunnel(&row.id).await;
+        crate::network::pinggy::Endpoint::direct(public_host, map.host_port)
+    } else {
+        crate::network::pinggy::start_tunnel(
+            &row.id,
+            map.host_port,
+            guest_port,
+            data.config.pinggy_proxy.as_deref(),
+        )
+        .await?
+    };
     let password = if guest_port == 22 {
         let pw = password::ensure_password(data.db.pool(), &data.redactor, &row.id, "root").await?;
         // Keep the guest password in sync with the stored one so the DM'd
@@ -983,12 +1079,15 @@ pub async fn whitelist(
     Ok(())
 }
 
-/// Open a public Pinggy TCP tunnel to a VPS port.
+/// Open a public tunnel to a VPS port.
 ///
-/// `&pinggy <name>` exposes the guest SSH server (port 22) so the owner can
-/// connect from Termius; `&pinggy <name> <port>` exposes another guest port.
-/// The public address is a secret and is only delivered by DM.
-#[poise::command(prefix_command)]
+/// `&pinggy <name>` (alias `&tunnel`) exposes the guest SSH server (port
+/// 22) so the owner can connect from Termius; `&pinggy <name> <port>`
+/// exposes another guest port. On hosts with a dedicated public IP
+/// (`AURALIX_PUBLIC_HOST`) the address is direct and permanent; otherwise
+/// a free Pinggy tunnel is opened. The address is a secret and is only
+/// delivered by DM.
+#[poise::command(prefix_command, aliases("tunnel"))]
 pub async fn pinggy(
     ctx: Context<'_>,
     name: Option<String>,
@@ -1022,21 +1121,21 @@ pub async fn pinggy(
             return Ok(());
         }
     }
-    if !data.config.pinggy_enabled {
+    if !data.config.tunnels_enabled() {
         send_card(
             ctx,
             ui::error(
                 "access",
                 brand,
-                "Pinggy is disabled in config",
-                "Ask an admin to enable AURALIX_PINGGY_ENABLED.",
+                "Tunnels are disabled in config",
+                "Ask an admin to set AURALIX_PUBLIC_HOST (direct IP mode) or enable AURALIX_PINGGY_ENABLED.",
                 "AUR-E-CFG",
             ),
         )
         .await?;
         return Ok(());
     }
-    if !crate::network::pinggy::available() {
+    if data.config.needs_tunnel_client() && !crate::network::pinggy::available() {
         send_card(
             ctx,
             ui::error(
@@ -1067,14 +1166,29 @@ pub async fn pinggy(
             return Ok(());
         }
     };
-    let tunnel_estimate = if data.config.pinggy_proxy.is_some() {
+    let direct = data.config.tunnel_mode() == "direct";
+    let tunnel_estimate = if direct {
+        "about 5\u{2013}15 seconds (first SSH setup can take longer)"
+    } else if data.config.pinggy_proxy.is_some() {
         "usually 5\u{2013}20 seconds (retries automatically once if the network is slow)"
     } else {
         "about 5\u{2013}15 seconds"
     };
     let tunnel_desc = if guest_port == 22 {
+        if direct {
+            format!(
+                "Setting up SSH in **{}** (if needed), then confirming your direct public Termius address. It arrives by DM.",
+                row.name
+            )
+        } else {
+            format!(
+                "Setting up SSH in **{}** (if needed), forwarding it, then connecting to Pinggy to get your public Termius address. The address arrives by DM.",
+                row.name
+            )
+        }
+    } else if direct {
         format!(
-            "Setting up SSH in **{}** (if needed), forwarding it, then connecting to Pinggy to get your public Termius address. The address arrives by DM.",
+            "Publishing port **{guest_port}** of **{}** on this host's public address. It arrives by DM.",
             row.name
         )
     } else {
@@ -1083,15 +1197,14 @@ pub async fn pinggy(
             row.name
         )
     };
+    let busy_title = if direct {
+        "\u{1F517} Opening direct tunnel\u{2026}"
+    } else {
+        "\u{1F517} Connecting Pinggy tunnel\u{2026}"
+    };
     let handle = send_card(
         ctx,
-        ui::busy(
-            "access",
-            brand,
-            "\u{1F517} Connecting Pinggy tunnel\u{2026}",
-            &tunnel_desc,
-            tunnel_estimate,
-        ),
+        ui::busy("access", brand, busy_title, &tunnel_desc, tunnel_estimate),
     )
     .await?;
     match open_tunnel(data, &row, guest_port).await {
@@ -1117,42 +1230,62 @@ pub async fn pinggy(
                 pw.as_deref(),
             );
             let title = if guest_port == 22 {
-                "Pinggy tunnel — Termius SSH"
+                if direct {
+                    "Direct SSH address — Termius"
+                } else {
+                    "Pinggy tunnel — Termius SSH"
+                }
+            } else if direct {
+                "Direct tunnel"
             } else {
                 "Pinggy tunnel"
             };
             if let Err(e) = deliver_secret(ctx, title, &body).await {
-                tracing::warn!(target: "access", "pinggy DM delivery failed: {e}");
+                tracing::warn!(target: "access", "tunnel DM delivery failed: {e}");
             }
             let desc = if guest_port == 22 {
                 format!(
-                    "A public SSH tunnel to **{}** is live. Your Termius host/port and login were sent to your DMs — I never post them in channels.",
+                    "A public SSH {} to **{}** is live. Your Termius host/port and login were sent to your DMs — I never post them in channels.",
+                    if direct { "address" } else { "tunnel" },
                     row.name
                 )
             } else {
                 format!(
-                    "A public tunnel to port **{guest_port}** on **{}** is live. The address was sent to your DMs — I never post it in channels.",
+                    "A public {} to port **{guest_port}** on **{}** is live. The address was sent to your DMs — I never post it in channels.",
+                    if direct { "address" } else { "tunnel" },
                     row.name
                 )
+            };
+            let ok_title = if direct {
+                "Tunnel live"
+            } else {
+                "Pinggy tunnel live"
             };
             handle
                 .edit(
                     ctx,
-                    ui::success("access", brand, "Pinggy tunnel live", &desc).into_reply(),
+                    ui::success("access", brand, ok_title, &desc).into_reply(),
                 )
                 .await?;
         }
         Err(e) => {
+            let hint = if direct {
+                "Start the VPS first (`&start`), then retry. If SSH still fails, check `&ssh-status`."
+            } else {
+                "If the tunnel edge cannot be reached from this host, try again in a minute or ask an admin to check host connectivity (or set AURALIX_PUBLIC_HOST on a host with a dedicated IP)."
+            };
             handle
                 .edit(
                     ctx,
                     ui::error(
                         "access",
                         brand,
-                        "Pinggy tunnel failed",
-                        &format!(
-                            "{e}\n\nIf the tunnel edge cannot be reached from this host, try again in a minute or ask an admin to check host connectivity."
-                        ),
+                        if direct {
+                            "Tunnel failed"
+                        } else {
+                            "Pinggy tunnel failed"
+                        },
+                        &format!("{e}\n\n{hint}"),
                         "AUR-E-RTM",
                     )
                     .into_reply(),
@@ -1163,8 +1296,9 @@ pub async fn pinggy(
     Ok(())
 }
 
-/// Restart the Pinggy tunnel (fresh public address, delivered by DM).
-#[poise::command(prefix_command)]
+/// Restart the tunnel (fresh Pinggy address, or the same stable direct
+/// address, delivered by DM).
+#[poise::command(prefix_command, aliases("reconnect-tunnel"))]
 pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -1175,14 +1309,14 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
         send_card(ctx, usage_card(ctx, "reconnect-pinggy").await).await?;
         return Ok(());
     };
-    if !data.config.pinggy_enabled {
+    if !data.config.tunnels_enabled() {
         send_card(
             ctx,
             ui::error(
                 "access",
                 brand,
-                "Pinggy is disabled in config",
-                "Ask an admin to enable AURALIX_PINGGY_ENABLED.",
+                "Tunnels are disabled in config",
+                "Ask an admin to set AURALIX_PUBLIC_HOST (direct IP mode) or enable AURALIX_PINGGY_ENABLED.",
                 "AUR-E-CFG",
             ),
         )
@@ -1207,24 +1341,37 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
         }
     };
     // Reconnect the SSH tunnel (port 22), replacing any existing one.
+    // In direct mode there is no tunnel process and the allocated host
+    // port is reused, so this simply re-confirms the same stable address.
     crate::network::pinggy::stop_tunnel(&row.id).await;
-    let reconnect_estimate = if data.config.pinggy_proxy.is_some() {
+    let direct = data.config.tunnel_mode() == "direct";
+    let reconnect_estimate = if direct {
+        "about 5\u{2013}15 seconds"
+    } else if data.config.pinggy_proxy.is_some() {
         "usually 5\u{2013}20 seconds (retries automatically once if the network is slow)"
     } else {
         "about 5\u{2013}15 seconds"
     };
-    let handle = send_card(
-        ctx,
-        ui::busy(
-            "access",
-            brand,
+    let (busy_title, busy_desc) = if direct {
+        (
+            "\u{1F517} Confirming direct SSH address\u{2026}",
+            format!(
+                "Re-confirming your direct SSH address for **{}** (it stays the same). It arrives by DM.",
+                row.name
+            ),
+        )
+    } else {
+        (
             "\u{1F517} Reconnecting Pinggy tunnel\u{2026}",
-            &format!(
+            format!(
                 "Closing the old tunnel to **{}** and opening a fresh public SSH address. It arrives by DM.",
                 row.name
             ),
-            reconnect_estimate,
-        ),
+        )
+    };
+    let handle = send_card(
+        ctx,
+        ui::busy("access", brand, busy_title, &busy_desc, reconnect_estimate),
     )
     .await?;
     match open_tunnel(data, &row, 22).await {
@@ -1246,22 +1393,29 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
                 22,
                 pw.as_deref(),
             );
-            if let Err(e) = deliver_secret(ctx, "Pinggy tunnel — Termius SSH", &body).await {
+            let dm_title = if direct {
+                "Direct SSH address — Termius"
+            } else {
+                "Pinggy tunnel — Termius SSH"
+            };
+            if let Err(e) = deliver_secret(ctx, dm_title, &body).await {
                 tracing::warn!(target: "access", "reconnect-pinggy DM delivery failed: {e}");
             }
+            let desc = if direct {
+                format!(
+                    "Your direct SSH address for **{}** is confirmed (it never changes while the VPS runs). It was sent to your DMs.",
+                    row.name
+                )
+            } else {
+                format!(
+                    "A fresh public SSH tunnel for **{}** is live. The new Termius address was sent to your DMs.",
+                    row.name
+                )
+            };
             handle
                 .edit(
                     ctx,
-                    ui::success(
-                        "access",
-                        brand,
-                        "Tunnel refreshed",
-                        &format!(
-                            "A fresh public SSH tunnel for **{}** is live. The new Termius address was sent to your DMs.",
-                            row.name
-                        ),
-                    )
-                    .into_reply(),
+                    ui::success("access", brand, "Tunnel refreshed", &desc).into_reply(),
                 )
                 .await?;
         }
@@ -1272,7 +1426,11 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
                     ui::error(
                         "access",
                         brand,
-                        "Pinggy reconnect failed",
+                        if direct {
+                            "Tunnel reconnect failed"
+                        } else {
+                            "Pinggy reconnect failed"
+                        },
                         &e.to_string(),
                         "AUR-E-RTM",
                     )
@@ -1307,20 +1465,36 @@ pub async fn tunnel_status(ctx: Context<'_>, name: Option<String>) -> Result<(),
                 crate::network::cloudflare::status("cloudflared", data.config.cloudflared_enabled);
             // The public address is a secret and is never shown here — it
             // only ever goes to the owner's DMs.
-            let tunnel_line = match crate::network::pinggy::active_tunnel(&row.id) {
-                Some(info) => {
-                    let started = chrono::DateTime::from_timestamp(info.started_at, 0)
-                        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-                        .unwrap_or_else(|| info.started_at.to_string());
-                    format!(
-                        "active via {} to guest port {} (since {started}); address is in the owner's DMs",
-                        info.provider, info.guest_port
-                    )
+            let mode = data.config.tunnel_mode();
+            let tunnel_line = if mode == "direct" {
+                // Direct mode needs no tunnel process: report whether a
+                // stable host port has been allocated for SSH yet. Neither
+                // the host port nor the public host is printed here.
+                match crate::network::ports::saved_forward_port(data.db.pool(), &row.id, 22).await
+                {
+                    Some(_) => {
+                        "direct on this host's public IP; SSH port allocated (stable address is in the owner's DMs from `&ssh`)".to_string()
+                    }
+                    None => {
+                        format!("direct on this host's public IP; run `&ssh {name}` to allocate your stable Termius address")
+                    }
                 }
-                None => format!("none — run `&pinggy {name}` to open one"),
+            } else {
+                match crate::network::pinggy::active_tunnel(&row.id) {
+                    Some(info) => {
+                        let started = chrono::DateTime::from_timestamp(info.started_at, 0)
+                            .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                            .unwrap_or_else(|| info.started_at.to_string());
+                        format!(
+                            "active via {} to guest port {} (since {started}); address is in the owner's DMs",
+                            info.provider, info.guest_port
+                        )
+                    }
+                    None => format!("none — run `&pinggy {name}` to open one"),
+                }
             };
             let desc = format!(
-                "**{name}**\nPinggy: {} (ssh client {})\nTunnel: {tunnel_line}\nCloudflare: {} (binary {})\n\nOpen ports: `&ports {name}`",
+                "**{name}**\nMode: {mode}\nPinggy fallback: {} (ssh client {})\nTunnel: {tunnel_line}\nCloudflare: {} (binary {})\n\nOpen ports: `&ports {name}`",
                 if pinggy.enabled { "enabled" } else { "disabled" },
                 if pinggy.binary_present { "found" } else { "missing" },
                 if cf.enabled { "enabled" } else { "disabled" },
@@ -1416,4 +1590,101 @@ pub async fn cloudflare_fix(ctx: Context<'_>) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{VmRuntime, VmSpec};
+
+    fn sample_row() -> crate::vps::models::Vps {
+        crate::vps::models::Vps {
+            id: "vps-direct-1".into(),
+            name: "web-direct-1".into(),
+            owner_id: 1,
+            node: "local".into(),
+            runtime: "mock".into(),
+            image: "img".into(),
+            os: "debian-12".into(),
+            status: "running".into(),
+            cpu: 1,
+            memory_mb: 512,
+            disk_gb: 10,
+            ip: Some("10.0.0.9".into()),
+            port: None,
+            meta: "{}".into(),
+            created_at: 0,
+            updated_at: 0,
+            expires_at: None,
+            suspended: false,
+            source: "free".into(),
+            cpu_pct: 0.0,
+            mem_pct: 0.0,
+            disk_pct: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn open_tunnel_direct_mode_is_stable_and_needs_no_tunnel_process() {
+        // 203.0.113.0/24 is TEST-NET-3 (documentation range): routable
+        // shape, guaranteed never a real host.
+        std::env::set_var("DISCORD_TOKEN", "test-token-1234567890-abcdefghij");
+        std::env::set_var("AURALIX_PUBLIC_HOST", "203.0.113.10");
+        std::env::set_var("AURALIX_RUNTIME", "mock");
+        let cfg = std::sync::Arc::new(crate::config::Config::from_env().unwrap());
+        assert!(cfg.public_host.is_some());
+        assert_eq!(cfg.tunnel_mode(), "direct");
+        assert!(!cfg.needs_tunnel_client());
+
+        let mock = std::sync::Arc::new(crate::runtime::mock::MockRuntime::new());
+        mock.create(&VmSpec {
+            name: "web-direct-1".into(),
+            image: "i".into(),
+            os: "debian-12".into(),
+            cpu: 1,
+            memory_mb: 512,
+            disk_gb: 10,
+            kvm: false,
+            node: "local".into(),
+        })
+        .await
+        .unwrap();
+        let mut registry = crate::runtime::RuntimeRegistry::new();
+        let dyn_mock: std::sync::Arc<dyn VmRuntime> = mock.clone();
+        registry.register("local", dyn_mock);
+
+        let db = crate::db::Db::connect_in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        let data = crate::commands::Data {
+            config: cfg,
+            db,
+            runtimes: std::sync::Arc::new(registry),
+            redactor: std::sync::Arc::new(crate::security::redaction::Redactor::new()),
+            started_at: chrono::Utc::now(),
+            prefixes: std::sync::Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
+        };
+
+        let row = sample_row();
+        let (endpoint, password) = open_tunnel(&data, &row, 22).await.unwrap();
+        assert_eq!(endpoint.provider, "Direct");
+        assert_eq!(endpoint.host, "203.0.113.10");
+        assert!(endpoint.port >= 20000);
+        assert!(password.is_some_and(|pw| !pw.is_empty()));
+        // No Pinggy/Serveo tunnel process was registered...
+        assert!(crate::network::pinggy::active_tunnel(&row.id).is_none());
+        // ...and the allocated forward is remembered for reuse.
+        assert_eq!(
+            crate::network::ports::saved_forward_port(data.db.pool(), &row.id, 22).await,
+            Some(endpoint.port)
+        );
+
+        // Second open reuses the same stable address (permanent SSH).
+        let (again, _) = open_tunnel(&data, &row, 22).await.unwrap();
+        assert_eq!(again, endpoint);
+
+        std::env::remove_var("AURALIX_PUBLIC_HOST");
+    }
 }

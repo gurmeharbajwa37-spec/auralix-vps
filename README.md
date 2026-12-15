@@ -29,8 +29,14 @@ premium UI, persistent job queue, RBAC, audit trails and DM-only secret delivery
   `GUILD_MEMBERS` and `GUILD_INVITES`. `MESSAGE_CONTENT` and `GUILD_MEMBERS` are
   privileged — **you must enable both in the Discord Developer Portal**
   (Bot → Privileged Gateway Intents) or prefix commands will not work.
-- Optional: `lxc` (LXD) or `incus` (Incus) binary on the host, `pinggy` /
-  `cloudflared` for tunnels, `sshx` for shareable terminal sessions.
+- Optional: `lxc` (LXD) or `incus` (Incus) binary on the host, `cloudflared`
+  for the optional Cloudflare helper, `sshx` for shareable terminal
+  sessions. **SSH exposure needs no tunnel service on a host with a
+  dedicated public IP:** set `AURALIX_PUBLIC_HOST=<ip-or-hostname>` and
+  open TCP 20000–60000 in the host firewall — users connect in Termius
+  straight to that IP on their allocated port (stable, free, unlimited).
+  The free Pinggy tunnel (`ssh` client) is only a fallback for hosts
+  without a public IP.
 
 ## Quick start
 

@@ -149,20 +149,39 @@ pub fn tunnel_dm_body(
         .rsplit_once(':')
         .map(|(h, p)| (h.to_string(), p.to_string()))
         .unwrap_or_else(|| (endpoint.to_string(), "22".to_string()));
+    // Direct mode (bot host has a dedicated public IP): the address is
+    // the host's own IP + a stable allocated port — it does not expire and
+    // is the same every time, so say so instead of promising a restart.
+    let direct = provider == "Direct";
+    let ssh_note = if direct {
+        "This is your server's permanent direct address on the host — it stays the same while the VPS runs and does not expire. Run `&ssh {vps_name}` or the **Tunnel** manage button any time to see it again."
+    } else {
+        "The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name}` or the **Tunnel** manage button for a fresh address."
+    };
+    let generic_note = if direct {
+        "This is your server's permanent direct address on the host — it stays the same while the VPS runs and does not expire."
+    } else {
+        "The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name} {guest_port}` for a fresh address."
+    };
+    let via = if direct {
+        "directly on the host".to_string()
+    } else {
+        format!("through a {provider} tunnel")
+    };
     match (guest_port, password) {
         (22, Some(password)) => format!(
-            "**{vps_name}** is now reachable from anywhere through a {provider} tunnel — connect with Termius:\n\n\
+            "**{vps_name}** is now reachable from anywhere {via} — connect with Termius:\n\n\
              1. Open Termius and create a **New Host**.\n\
              2. **Address:** `{host_only}`\n\
              3. **Port:** `{port_only}`\n\
              4. **Username:** `root`\n\
              5. **Password:** `{password}`\n\n\
              Or from any SSH client: `ssh -p {port_only} root@{host_only}`\n\n\
-             Keep this address private — anyone who has it can reach your server's SSH login (the password is still required). The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name}` or the **Pinggy** manage button for a fresh address."
+             Keep this address private — anyone who has it can reach your server's SSH login (the password is still required). {ssh_note}"
         ),
         _ => format!(
-            "**{vps_name}** port {guest_port} is now public through {provider}:\n\n`{endpoint}`\n\n\
-             Connect your client/tool to that host and port. Keep the address private — anyone who has it can reach this service. The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name} {guest_port}` for a fresh address."
+            "**{vps_name}** port {guest_port} is now public {via}:\n\n`{endpoint}`\n\n\
+             Connect your client/tool to that host and port. Keep the address private — anyone who has it can reach this service. {generic_note}"
         ),
     }
 }
@@ -194,6 +213,14 @@ mod tests {
         let generic = tunnel_dm_body("web-1", "x.pinggy.link:9000", "Pinggy", 3000, None);
         assert!(generic.contains("port 3000"));
         assert!(generic.contains("x.pinggy.link:9000"));
+        // Direct mode: permanent host address, no tunnel expiry language.
+        let direct = tunnel_dm_body("web-1", "203.0.113.10:20176", "Direct", 22, Some("pw-123"));
+        assert!(direct.contains("permanent direct address"));
+        assert!(direct.contains("203.0.113.10"));
+        assert!(direct.contains("20176"));
+        assert!(!direct.contains("about 6 hours"));
+        let direct_generic = tunnel_dm_body("web-1", "203.0.113.10:20176", "Direct", 3000, None);
+        assert!(direct_generic.contains("does not expire"));
     }
 
     #[test]

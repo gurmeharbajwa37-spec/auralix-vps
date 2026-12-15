@@ -242,11 +242,12 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
     match action {
         "manage" => {
             let desc = format!(
-                "Manage **{}** with commands:\n\n`&ssh {0}` \u{2022} `&ports {0}` \u{2022} `&password {0}`\n`&snapshot-create {0} <name>` \u{2022} `&resize-vps {0} <c> <m> <d>`\n`&renew {0} 30` \u{2022} `&delete-vps {0}`",
+                "**{0}** \u{2014} manage with commands:\n\n**Power** `&start {0}` \u{2022} `&stop {0}` \u{2022} `&restart-vps {0}`\n**Access** `&ssh {0}` \u{2022} `&password {0}` \u{2022} `&password-rotate {0}` \u{2022} `&ssh-add-key {0} <key>` \u{2022} `&terminal {0}`\n**Network** `&ports {0}` \u{2022} `&ports-add-user {0} <port>`\n**Size** `&resize-vps {0} <cpu> <mem_mb> <disk_gb>` \u{2022} `&renew {0} 30`\n**Backup** `&snapshot-create {0} <name>` \u{2022} `&backup-vps {0}`\n**Remove** `&delete-vps {0}`",
                 vps.name
             );
-            ctx.edit_message_with(ui::info("vps", &ctx.data.config.brand, "Manage VPS", &desc))
-                .await;
+            let card = ui::info("vps", &ctx.data.config.brand, "Manage VPS", &desc)
+                .components(vec![ui::components::vps_action_row(&vps.id)]);
+            ctx.edit_message_with(card).await;
         }
         "snapshot" => match crate::vps::snapshot_create(
             &ctx.data.db,
@@ -257,7 +258,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
         .await
         {
             Ok(name) => {
-                ctx.edit_message_with(ui::success(
+                let card = ui::success(
                     "vps",
                     &ctx.data.config.brand,
                     "Snapshot created",
@@ -265,8 +266,9 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
                         "Snapshot `{name}` saved. List with `&snapshot-list {}`.",
                         vps.name
                     ),
-                ))
-                .await;
+                )
+                .components(vec![ui::components::vps_action_row(&vps.id)]);
+                ctx.edit_message_with(card).await;
             }
             Err(e) => {
                 ctx.edit_message_with(ui::error(

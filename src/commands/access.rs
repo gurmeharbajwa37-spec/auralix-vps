@@ -142,8 +142,7 @@ pub async fn ssh_status(ctx: Context<'_>, name: Option<String>) -> Result<(), Er
             let port = ssh::ssh_port(&row);
             let keys = ssh::list_keys(data.db.pool(), &row.id).await?;
             let desc = format!(
-                "**{name}**\nSSH port: `{port}`\nAddress: `{}`\nInstalled keys: {}\nStatus: {}",
-                row.ip.as_deref().unwrap_or("<pending-ip>"),
+                "**{name}**\nSSH port: `{port}`\nInstalled keys: {}\nStatus: {}",
                 keys.len(),
                 row.status
             );

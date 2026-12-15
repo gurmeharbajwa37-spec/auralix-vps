@@ -286,11 +286,6 @@ fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool) -> ui::Card {
                 ),
                 true,
             )
-            .field(
-                "Address",
-                format!("`{}`", v.ip.clone().unwrap_or_else(|| "pending".into())),
-                true,
-            )
             .field("ID", format!("`{}`", v.id), true)
         })
         .components(ui::components::manage_action_rows(
@@ -426,13 +421,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 .map(|image| image.label.clone())
                 .unwrap_or_else(|| vps_row.os.clone());
             let desc = format!(
-                "This erases **{}**'s disk and reinstalls **{os_label}** fresh.\n\nName, owner, resources and expiry stay the same. The root password is rotated and snapshots are discarded.",
-                vps_row.name
+                "**This permanently erases all data on `{}`.**\n\nCurrent OS: **{os_label}** (`{}`)\n\nIf you confirm, you will choose a new OS to install fresh. Name, owner, resources and expiry stay the same. The root password is rotated and all snapshots are discarded.\n\nPress **Confirm reinstall** to continue, or **Deny** to cancel.",
+                vps_row.name, vps_row.os
             );
             let card = ui::Card::new()
                 .embed(|_e| {
                     ui::card::base_embed(
-                        "Confirm reinstall",
+                        "Reinstall VPS?",
                         &desc,
                         ui::tokens::WARNING,
                         "manage",
@@ -443,12 +438,71 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.update_with(card).await;
         }
         "reinstallgo" => {
+            let is_kvm = match ctx.data.runtimes.for_node(&vps_row.node) {
+                Ok(rt) => rt.info(&vps_row.name).await.map(|i| i.kvm).unwrap_or(false),
+                Err(e) => {
+                    fail_notice(ctx, &vps_row.id, "Reinstall failed", &e).await;
+                    return Ok(());
+                }
+            };
+            let images: Vec<(String, String, bool)> = osimages::for_instance(is_kvm)
+                .into_iter()
+                .map(|img| (img.key.clone(), img.label.clone(), img.key == vps_row.os))
+                .collect();
+            let current_label = osimages::find(&vps_row.os)
+                .map(|image| image.label)
+                .unwrap_or_else(|| vps_row.os.clone());
+            let mut desc = format!(
+                "Choose the OS to install on **{}**.\n\n**Note:** the current disk (**{current_label}**) will be erased and replaced with a fresh install of the OS you select. The root password will be rotated and snapshots discarded.",
+                vps_row.name
+            );
+            if !is_kvm {
+                desc.push_str(
+                    "\n\nThis instance is a container, so KVM-only images are not available.",
+                );
+            }
+            let card = ui::Card::new()
+                .embed(|_e| {
+                    ui::card::base_embed(
+                        "Select new OS",
+                        &desc,
+                        ui::tokens::WARNING,
+                        "manage",
+                        &ctx.data.config.brand,
+                    )
+                })
+                .components(vec![
+                    ui::components::manage_os_select(&vps_row.id, &images),
+                    ui::components::manage_back_row(&vps_row.id),
+                ]);
+            ctx.update_with(card).await;
+        }
+        "oselect" => {
+            let Some(selected) = selected_string(ctx) else {
+                ctx.refuse("Pick an OS from the menu.").await;
+                return Ok(());
+            };
+            let Some(image) = osimages::find(&selected).filter(|img| img.key == selected) else {
+                ctx.refuse("Unknown OS image.").await;
+                return Ok(());
+            };
+            let Ok(rt) = ctx.data.runtimes.for_node(&vps_row.node) else {
+                ctx.refuse("No runtime is configured for this VPS.").await;
+                return Ok(());
+            };
+            let is_kvm = rt.info(&vps_row.name).await.map(|i| i.kvm).unwrap_or(false);
+            if image.kvm && !is_kvm {
+                ctx.refuse("That image requires a KVM virtual machine; this VPS is a container.")
+                    .await;
+                return Ok(());
+            }
             ctx.defer().await;
             match vps::reinstall(
                 &ctx.data.db,
                 &ctx.data.runtimes,
                 &ctx.data.redactor,
                 &vps_row,
+                &image.key,
             )
             .await
             {
@@ -460,9 +514,19 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         &format!("os={}", updated.os),
                     )
                     .await;
-                    let (live, missing) = refreshed(&ctx.data, &updated).await;
-                    ctx.edit_message_with(panel_card(&ctx.data, &actor, &live, missing))
-                        .await;
+                    let desc = format!(
+                        "**{}** now has a fresh **{}** (`{}`) install.\n\nAll previous data and snapshots were removed, and the root password was rotated. Press **SSH** to retrieve the new login credentials.",
+                        updated.name, image.label, image.key
+                    );
+                    let card = action_notice(
+                        &ctx.data,
+                        &actor,
+                        &updated,
+                        ui::tokens::SUCCESS,
+                        "Reinstall complete",
+                        &desc,
+                    );
+                    ctx.edit_message_with(card).await;
                 }
                 Err(e) => fail_notice(ctx, &vps_row.id, "Reinstall failed", &e).await,
             }
@@ -771,14 +835,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             };
             let score = live.health_score();
             let mut desc = format!(
-                "Status: **{}**{}\nID: `{}` \u{2022} Owner: <@{}>\nOS: **{}** (`{}`)\nAddress: `{}`\nResources: **{} vCPU \u{2022} {} MiB RAM \u{2022} {} GiB disk**\nNode: **{}** \u{2022} Runtime: **{}**\nExpiry: {expiry}\nOpen ports: {ports} \u{2022} Snapshots: {snaps}\nHealth: **{score}/100** ({})",
+                "Status: **{}**{}\nID: `{}` \u{2022} Owner: <@{}>\nOS: **{}** (`{}`)\nResources: **{} vCPU \u{2022} {} MiB RAM \u{2022} {} GiB disk**\nNode: **{}** \u{2022} Runtime: **{}**\nExpiry: {expiry}\nOpen ports: {ports} \u{2022} Snapshots: {snaps}\nHealth: **{score}/100** ({})",
                 live.status,
                 if missing { " (missing in runtime)" } else { "" },
                 live.id,
                 live.owner_id,
                 live.os,
                 live.image,
-                live.ip.clone().unwrap_or_else(|| "pending".into()),
                 live.cpu,
                 live.memory_mb,
                 live.disk_gb,

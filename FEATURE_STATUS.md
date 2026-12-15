@@ -1,7 +1,7 @@
 # Feature Status
 
 Status key: **done** (implemented + tested), **partial** (works with noted limits),
-**not done**. 175 tests pass (`cargo test`), `cargo clippy -D warnings` clean.
+**not done**. 177 tests pass (`cargo test`), `cargo clippy -D warnings` clean.
 
 ## Lifecycle
 
@@ -9,7 +9,7 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 |---|---|---|
 | create (alias: deploy) | done | guided flow: resources → node select → container/VM → OS select → background deploy; quota gates, persisted job, DM delivery |
 | deploy-status | done | reads the persistent job queue |
-| manage | done | unified button panel (start/stop/restart/reinstall/SSH/SSHX/Pinggy/status/health); owner-only, admins may target another user and get a confirm-gated Delete button |
+| manage | done | unified button panel (start/stop/restart/reinstall with confirm → OS picker, SSH/SSHX/Pinggy/status/health); owner-only, admins may target another user and get a confirm-gated Delete button; no address/IP shown on cards |
 | delete-vps | done | confirm button, runtime delete + soft delete, audit |
 | start / stop / restart-vps | done | lifecycle with DB sync + button actions on cards |
 | stop-vps-all | done | owner-only, typed `confirm` or button |

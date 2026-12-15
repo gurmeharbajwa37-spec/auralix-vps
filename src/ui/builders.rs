@@ -141,8 +141,6 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
     let cpu_pct = v.cpu_load_pct();
     let mem_pct = v.mem_load_pct();
     let disk_pct = v.disk_load_pct();
-    let address = v.ip.clone().unwrap_or_else(|| "no address yet".to_string());
-
     Card::new()
         .embed(|_e| {
             base_embed(
@@ -173,7 +171,6 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
                 tokens::progress_bar(disk_pct, 10),
                 true,
             )
-            .field("Address", format!("`{address}`"), true)
             .field("Created", format!("<t:{}:R>", v.created_at), true)
             .field(
                 "Health score",

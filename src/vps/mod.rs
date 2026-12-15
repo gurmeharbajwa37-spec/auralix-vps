@@ -273,13 +273,21 @@ pub async fn reinstall(
     runtimes: &RuntimeRegistry,
     redactor: &crate::security::redaction::Redactor,
     vps: &Vps,
+    os_key: &str,
 ) -> Result<Vps> {
-    let image = osimages::resolve(Some(&vps.os))?;
+    let image = osimages::resolve(Some(os_key))?;
     let runtime = runtimes.for_node(&vps.node)?;
-    let kvm = match runtime.info(&vps.name).await {
+    let current_kvm = match runtime.info(&vps.name).await {
         Ok(inst) => inst.kvm,
         Err(_) => false,
     };
+    if image.kvm && !current_kvm {
+        return Err(AuralixError::validation(format!(
+            "{} requires a KVM virtual machine; this instance is a container",
+            image.label
+        )));
+    }
+    let kvm = current_kvm || image.kvm;
 
     // Remove the old instance; a missing instance is fine on reinstall.
     if let Err(e) = runtime.delete(&vps.name).await {
@@ -290,8 +298,8 @@ pub async fn reinstall(
 
     let spec = VmSpec {
         name: vps.name.clone(),
-        image: image.image,
-        os: image.key,
+        image: image.image.clone(),
+        os: image.key.clone(),
         cpu: vps.cpu,
         memory_mb: vps.memory_mb,
         disk_gb: vps.disk_gb,
@@ -311,6 +319,7 @@ pub async fn reinstall(
         repo::set_address(db.pool(), &vps.id, ip, None).await?;
     }
     repo::set_status(db.pool(), &vps.id, "running").await?;
+    repo::set_os(db.pool(), &vps.id, &image.key, &image.image).await?;
 
     // Fresh credentials for the fresh guest; the stored password is rotated so
     // stale credentials never survive a reinstall.

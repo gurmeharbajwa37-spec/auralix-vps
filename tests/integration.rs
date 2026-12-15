@@ -483,6 +483,63 @@ async fn guided_create_deploys_on_selected_node() {
 }
 
 #[tokio::test]
+async fn reinstall_changes_operating_system() {
+    let (_cfg, data) = setup().await;
+    let img = auralix_vps::vps::osimages::resolve(Some("ubuntu-24.04")).unwrap();
+    let row = vps::create_vps(
+        &data.config,
+        &data.db,
+        &data.runtimes,
+        42,
+        Some(7),
+        "reinst-1",
+        &img.image,
+        &img.key,
+        2,
+        2048,
+        20,
+        false,
+        "free",
+        vps::noop_progress(),
+    )
+    .await
+    .unwrap();
+
+    // KVM-only images are rejected before touching the live instance.
+    let denied = vps::reinstall(
+        &data.db,
+        &data.runtimes,
+        &data.redactor,
+        &row,
+        "windows-server-2022",
+    )
+    .await;
+    assert!(denied.is_err());
+    let still_there = vps::repo::get(data.db.pool(), &row.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still_there.os, "ubuntu-24.04");
+    assert!(data
+        .runtimes
+        .for_node("local")
+        .unwrap()
+        .info("reinst-1")
+        .await
+        .is_ok());
+
+    // Picking a new OS updates both the runtime instance and the database row.
+    let updated = vps::reinstall(&data.db, &data.runtimes, &data.redactor, &row, "debian-12")
+        .await
+        .unwrap();
+    assert_eq!(updated.os, "debian-12");
+    assert_eq!(updated.image, "debian:12");
+    assert_eq!(updated.status, "running");
+    assert_eq!(updated.owner_id, 42);
+    assert_eq!(updated.cpu, 2);
+}
+
+#[tokio::test]
 async fn database_backup_roundtrip() {
     let (_cfg, data) = setup().await;
     // Point the config at a real file so backup has something to copy.

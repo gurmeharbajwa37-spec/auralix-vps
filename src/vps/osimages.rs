@@ -109,6 +109,16 @@ pub fn find(key: &str) -> Option<OsImage> {
     })
 }
 
+/// Images installable on an instance of the given virtualization kind.
+/// A container instance cannot install images that require KVM; a KVM
+/// instance may install any catalog image.
+pub fn for_instance(kvm: bool) -> Vec<OsImage> {
+    catalog()
+        .into_iter()
+        .filter(|img| kvm || !img.kvm)
+        .collect()
+}
+
 /// Image list for select menus.
 pub fn keys() -> Vec<String> {
     catalog().iter().map(|i| i.key.clone()).collect()
@@ -170,5 +180,14 @@ mod tests {
         assert!(win.kvm);
         let deb = find("debian-12").unwrap();
         assert!(!deb.kvm);
+    }
+
+    #[test]
+    fn for_instance_filters_kvm_only_images_for_containers() {
+        let container = for_instance(false);
+        assert!(!container.is_empty());
+        assert!(container.iter().all(|i| !i.kvm));
+        let vm = for_instance(true);
+        assert!(vm.iter().any(|i| i.key == "windows-server-2022"));
     }
 }

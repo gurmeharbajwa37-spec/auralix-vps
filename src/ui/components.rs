@@ -244,16 +244,43 @@ pub fn manage_pick_select(vpses: &[(String, String, String)]) -> serenity::Creat
     )
 }
 
-/// Confirm/cancel buttons for reinstalling a VPS.
+/// Confirm/deny buttons for reinstalling a VPS.
 pub fn manage_reinstall_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
     vec![serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:reinstallgo:{vps_id}"))
             .label("Confirm reinstall")
             .style(serenity::ButtonStyle::Danger),
         serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("Cancel")
+            .label("Deny")
             .style(serenity::ButtonStyle::Secondary),
     ])]
+}
+
+/// OS picker shown after confirming a reinstall. Each entry is
+/// `(key, label, is_current)`.
+pub fn manage_os_select(
+    vps_id: &str,
+    images: &[(String, String, bool)],
+) -> serenity::CreateActionRow {
+    let options: Vec<serenity::CreateSelectMenuOption> = images
+        .iter()
+        .take(25)
+        .map(|(key, label, current)| {
+            let title = if *current {
+                format!("{label} (current)")
+            } else {
+                label.clone()
+            };
+            serenity::CreateSelectMenuOption::new(title, key.clone()).description(key.clone())
+        })
+        .collect();
+    serenity::CreateActionRow::SelectMenu(
+        serenity::CreateSelectMenu::new(
+            format!("aur:manage:oselect:{vps_id}"),
+            serenity::CreateSelectMenuKind::String { options },
+        )
+        .placeholder("Select the new operating system"),
+    )
 }
 
 /// Confirm/cancel buttons for admin deletion of a VPS.
@@ -377,5 +404,25 @@ mod tests {
             let json = serde_json::to_string(&rows).expect("json");
             assert!(json.contains("aur:manage:refresh:vps-abc"));
         }
+        let reinstall =
+            serde_json::to_string(&manage_reinstall_confirm_rows("vps-abc")).expect("json");
+        assert!(reinstall.contains("aur:manage:reinstallgo:vps-abc"));
+        assert!(reinstall.contains("\"label\":\"Deny\""));
+
+        let os = manage_os_select(
+            "vps-abc",
+            &[
+                (
+                    "ubuntu-24.04".to_string(),
+                    "Ubuntu 24.04 LTS".to_string(),
+                    true,
+                ),
+                ("debian-12".to_string(), "Debian 12".to_string(), false),
+            ],
+        );
+        let json = serde_json::to_string(&os).expect("json");
+        assert!(json.contains("aur:manage:oselect:vps-abc"));
+        assert!(json.contains("Ubuntu 24.04 LTS (current)"));
+        assert!(json.contains("debian-12"));
     }
 }

@@ -132,6 +132,18 @@ pub async fn set_address(pool: &SqlitePool, id: &str, ip: &str, port: Option<u16
     Ok(())
 }
 
+/// Update the OS key and image reference after a reinstall.
+pub async fn set_os(pool: &SqlitePool, id: &str, os_key: &str, image: &str) -> Result<()> {
+    sqlx::query("UPDATE vps SET os = ?, image = ?, updated_at = ? WHERE id = ?")
+        .bind(os_key)
+        .bind(image)
+        .bind(Utc::now().timestamp())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Update resources after resize.
 pub async fn set_resources(
     pool: &SqlitePool,

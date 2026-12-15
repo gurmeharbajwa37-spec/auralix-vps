@@ -922,11 +922,10 @@ pub async fn lxc_list(ctx: Context<'_>) -> Result<(), Error> {
                 .iter()
                 .map(|i| {
                     format!(
-                        "{} **{}** \u{2022} {} \u{2022} {}",
+                        "{} **{}** \u{2022} {}",
                         ui::tokens::icon_for_status(&i.status),
                         i.name,
-                        i.status,
-                        i.ip.as_deref().unwrap_or("-")
+                        i.status
                     )
                 })
                 .collect();
@@ -995,11 +994,10 @@ pub async fn lxc_instance_find(ctx: Context<'_>, term: Option<String>) -> Result
                 .filter(|i| i.name.contains(&needle))
                 .map(|i| {
                     format!(
-                        "{} **{}** \u{2022} {} \u{2022} {}",
+                        "{} **{}** \u{2022} {}",
                         ui::tokens::icon_for_status(&i.status),
                         i.name,
-                        i.status,
-                        i.ip.as_deref().unwrap_or("-")
+                        i.status
                     )
                 })
                 .collect();

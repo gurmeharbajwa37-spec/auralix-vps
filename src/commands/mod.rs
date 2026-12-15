@@ -3,14 +3,21 @@
 //! All commands are PREFIX commands. No slash commands are registered — ever.
 
 pub mod access;
+pub mod admin;
+pub mod ai;
 pub mod catalog;
 pub mod dm;
+pub mod events;
 pub mod interactions;
+pub mod invites;
+pub mod logging;
 pub mod misc;
 pub mod monitoring;
 pub mod network;
 pub mod nodes;
+pub mod plans;
 pub mod prefix_cmds;
+pub mod ptero;
 pub mod vps;
 pub mod vps_admin;
 
@@ -405,5 +412,50 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         monitoring::diagnostics(),
         monitoring::vps_audit(),
         monitoring::vps_audit_all(),
+        invites::invite(),
+        invites::invite_stats(),
+        invites::invite_sync(),
+        invites::invite_audit(),
+        invites::invite_rewards(),
+        invites::invite_reward_add(),
+        invites::invite_reward_edit(),
+        invites::invite_reward_toggle(),
+        invites::invite_reward_remove(),
+        plans::plan_list(),
+        plans::plan_add(),
+        plans::plan_remove(),
+        plans::plan_request(),
+        plans::plan_requests(),
+        plans::plan_close(),
+        admin::admin_panel(),
+        admin::admin_add(),
+        admin::admin_remove(),
+        admin::admin_list(),
+        admin::admin_vps_policy(),
+        admin::permissions(),
+        admin::apply_permissions(),
+        admin::set_status(),
+        admin::motd(),
+        admin::maintenance(),
+        admin::announce(),
+        admin::dm_mass(),
+        admin::free_deploy(),
+        logging::log_channel(),
+        logging::log_vps(),
+        logging::log_node(),
+        logging::log_config(),
+        logging::update_logs(),
+        logging::logs_test(),
+        ai::ai_check(),
+        ai::ai_fix(),
+        ai::ai_optimize(),
+        ai::ai_vps(),
+        ai::ai_fleet(),
+        ai::ai_status(),
+        ai::ai_agent(),
+        ptero::ptero_status(),
+        ptero::ptero_nodes(),
+        ptero::ptero_servers(),
+        ptero::ptero_create(),
     ]
 }

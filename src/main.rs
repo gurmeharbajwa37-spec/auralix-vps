@@ -73,12 +73,19 @@ async fn main() -> anyhow::Result<()> {
         .options(poise::FrameworkOptions {
             commands: commands::command_list(),
             on_error: |err| Box::pin(commands::on_error(err)),
+            event_handler: commands::events::on_event,
             prefix_options: poise::PrefixFrameworkOptions {
                 prefix: Some(cfg.default_prefix.clone().into()),
                 case_insensitive_commands: true,
                 mention_as_prefix: false,
                 stripped_dynamic_prefix: Some(strip_dynamic_prefix),
                 ignore_bots: true,
+                non_command_message: Some(|framework, msg| {
+                    Box::pin(async move {
+                        commands::events::mention_reply(*framework, msg).await?;
+                        Ok(())
+                    })
+                }),
                 ..Default::default()
             },
             ..Default::default()

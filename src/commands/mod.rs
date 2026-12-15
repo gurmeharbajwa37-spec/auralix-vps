@@ -2,10 +2,14 @@
 //!
 //! All commands are PREFIX commands. No slash commands are registered — ever.
 
+pub mod access;
 pub mod catalog;
 pub mod dm;
 pub mod interactions;
 pub mod misc;
+pub mod monitoring;
+pub mod network;
+pub mod nodes;
 pub mod prefix_cmds;
 pub mod vps;
 pub mod vps_admin;
@@ -274,6 +278,28 @@ pub fn split_args(raw: &str) -> Vec<String> {
     raw.split_whitespace().map(|s| s.to_string()).collect()
 }
 
+/// Raw argument string of a prefix invocation (empty otherwise).
+pub fn raw_args(ctx: &Context<'_>) -> String {
+    match ctx {
+        poise::Context::Prefix(p) => p.args.to_string(),
+        poise::Context::Application(_) => String::new(),
+    }
+}
+
+/// Split raw args into the first token and the remainder.
+pub fn split_rest(raw: &str) -> (Option<String>, Option<String>) {
+    let mut parts = raw.trim().splitn(2, char::is_whitespace);
+    let first = parts
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let rest = parts
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (first, rest)
+}
+
 /// Helper for guild id extraction from poise context.
 pub fn guild_id_of(ctx: Context<'_>) -> Option<u64> {
     ctx.guild_id().map(|g| g.get())
@@ -331,5 +357,53 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         vps_admin::purge_inactive(),
         vps_admin::cleanup_safe(),
         vps_admin::claim(),
+        access::ssh_cmd(),
+        access::ssh_status(),
+        access::password_cmd(),
+        access::password_rotate(),
+        access::ssh_add_key(),
+        access::ssh_keys(),
+        access::ssh_remove_key(),
+        access::terminal(),
+        access::share_terminal(),
+        access::share_user(),
+        access::share_ruser(),
+        access::whitelist(),
+        access::pinggy(),
+        access::reconnect_pinggy(),
+        access::tunnel_status(),
+        access::cloudflare_status(),
+        access::cloudflare_fix(),
+        network::ports(),
+        network::ports_add_user(),
+        network::ports_remove_user(),
+        network::ports_revoke(),
+        network::repair_ports(),
+        nodes::node(),
+        nodes::node_check(),
+        nodes::node_health(),
+        nodes::node_capacity(),
+        nodes::node_capabilities(),
+        nodes::node_logs(),
+        nodes::node_resource_health(),
+        nodes::node_slot_add(),
+        nodes::node_slot_remove(),
+        monitoring::dashboard(),
+        monitoring::stats(),
+        monitoring::serverstats(),
+        monitoring::cpu_monitor(),
+        monitoring::bandwidth(),
+        monitoring::uptime(),
+        monitoring::system_health(),
+        monitoring::resource_check(),
+        monitoring::thresholds(),
+        monitoring::set_threshold(),
+        monitoring::processes(),
+        monitoring::neofetch(),
+        monitoring::network_test(),
+        monitoring::security_check(),
+        monitoring::diagnostics(),
+        monitoring::vps_audit(),
+        monitoring::vps_audit_all(),
     ]
 }

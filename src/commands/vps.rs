@@ -1,219 +1,13 @@
 //! VPS lifecycle commands (user-facing).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::{catalog, check_permission, send_card, Context, Error};
-use crate::db::guilds;
 use crate::security::rbac::Permission;
 use crate::ui;
 use crate::vps::jobs;
 
-use crate::vps::{self, osimages, quota, repo};
-
-/// Deploy a new VPS (free deploy, quotas apply).
-#[poise::command(prefix_command, aliases("create"))]
-pub async fn deploy(
-    ctx: Context<'_>,
-    #[description = "VPS name"] name: Option<String>,
-    #[description = "OS image key"] image: Option<String>,
-    #[description = "CPU cores"] cpu: Option<u32>,
-    #[description = "Memory MiB"] memory: Option<u32>,
-    #[description = "Disk GiB"] disk: Option<u32>,
-) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::Public).await? {
-        return Ok(());
-    }
-    let data = ctx.data();
-    let brand = &data.config.brand;
-    let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
-
-    let Some(name) = name else {
-        send_card(
-            ctx,
-            ui::usage(
-                "vps",
-                brand,
-                "deploy",
-                &prefix,
-                catalog::find("deploy").map(|c| c.usage).unwrap_or("deploy"),
-                "deploy web-1 ubuntu-24.04 2 2048 20",
-                catalog::suggest("deploy", 2).map(|c| c.name),
-            ),
-        )
-        .await?;
-        return Ok(());
-    };
-
-    // Quota gate.
-    let user_id = ctx.author().id.get();
-    let gid = ctx.guild_id().map(|g| g.get());
-    let deploy_switch = match gid {
-        Some(g) => {
-            guilds::deploy_switch(data.db.pool(), Some(g))
-                .await
-                .unwrap_or(true)
-                && data.config.free_deploy
-        }
-        None => data.config.free_deploy,
-    };
-    let user_active = repo::count_active_by_owner(data.db.pool(), user_id).await?;
-    let global_active = repo::count_active_global(data.db.pool()).await?;
-    let user_limit = crate::db::admins::user_limit(data.db.pool(), user_id)
-        .await?
-        .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
-        .unwrap_or(data.config.free_deploy_limit);
-    let unlimited = crate::db::admins::user_unlimited(data.db.pool(), user_id).await?;
-    let decision = quota::check_deploy_quota(
-        deploy_switch,
-        user_active,
-        user_limit,
-        unlimited,
-        global_active,
-        data.config.global_slot_cap,
-    );
-    if let Err(e) = quota::enforce(decision) {
-        send_card(
-            ctx,
-            ui::error(
-                "vps",
-                brand,
-                &e.to_string(),
-                "Delete an old VPS or ask an admin for more slots.",
-                "AUR-E-QTA",
-            ),
-        )
-        .await?;
-        return Ok(());
-    }
-
-    // Image + resources.
-    let img = match osimages::resolve(image.as_deref()) {
-        Ok(i) => i,
-        Err(e) => {
-            send_card(
-                ctx,
-                ui::error(
-                    "vps",
-                    brand,
-                    &e.to_string(),
-                    "Run `&os-list` to see supported images.",
-                    "AUR-E-IMG",
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let (cpu, memory, disk) = (
-        cpu.unwrap_or(img.default_cpu),
-        memory.unwrap_or(img.default_memory_mb),
-        disk.unwrap_or(img.default_disk_gb),
-    );
-
-    // Persist job for deploy-status.
-    let job_id = jobs::enqueue(
-        data.db.pool(),
-        "deploy",
-        &serde_json::json!({"name": name, "image": img.key, "actor": user_id}),
-        user_id,
-    )
-    .await?;
-
-    // Progress card through stages.
-    let handle = send_card(
-        ctx,
-        ui::progress("vps", brand, &format!("Deploying {name}"), "queued", 10.0),
-    )
-    .await?;
-    let edit = |stage: &str, pct: f64| {
-        ui::progress("vps", brand, &format!("Deploying {name}"), stage, pct)
-    };
-
-    let created = vps::create_vps(
-        &data.config,
-        &data.db,
-        &data.runtimes,
-        user_id,
-        gid,
-        &name,
-        &img.image,
-        &img.key,
-        cpu,
-        memory,
-        disk,
-        img.kvm,
-        "free",
-        Arc::new(move |stage: &str, pct: f64| {
-            // no-op: card edits happen below at await points
-            let _ = (stage, pct);
-        }),
-    )
-    .await;
-
-    match created {
-        Ok(vps_row) => {
-            handle
-                .edit(ctx, edit("configuring", 80.0).into_reply())
-                .await?;
-            jobs::finish(
-                data.db.pool(),
-                job_id,
-                &serde_json::json!({"vps": vps_row.name, "id": vps_row.id}),
-            )
-            .await?;
-
-            // Generate a root password inside the instance and deliver it by DM.
-            let pw = crate::access::password::ensure_password(
-                data.db.pool(),
-                &data.redactor,
-                &vps_row.id,
-                "root",
-            )
-            .await
-            .unwrap_or_else(|_| "not-available".to_string());
-            let _ = vps::lifecycle(
-                &data.db,
-                &data.runtimes,
-                &vps_row,
-                vps::LifecycleAction::Start,
-            )
-            .await;
-            if let Ok(rt) = data.runtimes.for_node(&vps_row.node) {
-                let _ = rt.set_password(&vps_row.name, "root", &pw).await;
-            }
-
-            handle.edit(ctx, edit("done", 100.0).into_reply()).await?;
-            let final_card = ui::vps_card(&vps_row, brand, chrono::Utc::now().timestamp());
-            send_card(ctx, final_card).await?;
-
-            let body = format!(
-                "**{name}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{pw}`\nOS: {} ({})\nResources: {cpu} vCPU / {memory} MiB / {disk} GiB\nJob id: {job_id}",
-                vps_row.ip.as_deref().unwrap_or("<pending-ip>"),
-                img.label,
-                img.image
-            );
-            super::dm::deliver_secret(ctx, "Your new VPS", &body).await?;
-        }
-        Err(e) => {
-            jobs::fail(data.db.pool(), job_id, &e.to_string()).await?;
-            handle
-                .edit(
-                    ctx,
-                    ui::error(
-                        "vps",
-                        brand,
-                        &e.to_string(),
-                        "Fix the problem and run `&deploy` again.",
-                        "AUR-E-DEP",
-                    )
-                    .into_reply(),
-                )
-                .await?;
-        }
-    }
-    Ok(())
-}
+use crate::vps::{self, osimages, repo};
 
 /// Show progress of a deploy job.
 #[poise::command(prefix_command)]
@@ -259,7 +53,7 @@ pub async fn deploy_status(
                     "vps",
                     brand,
                     "Jobs",
-                    "No jobs yet. Deploy something with `&deploy`.",
+                    "No jobs yet. Deploy something with `&create`.",
                 )
             } else {
                 let lines = recent
@@ -306,7 +100,7 @@ pub async fn myvps(ctx: Context<'_>) -> Result<(), Error> {
         0,
         10,
         "myvps",
-        "You have no VPS yet. Deploy one with `&deploy <name>`.",
+        "You have no VPS yet. Create one with `&create <ram_gb> <cpu> <disk_gb>`.",
     );
     send_card(ctx, card).await?;
     Ok(())
@@ -1243,7 +1037,7 @@ pub async fn lxc_instance_find(ctx: Context<'_>, term: Option<String>) -> Result
 
 /// Quiet helper used by tests.
 pub fn deploy_usage_example() -> &'static str {
-    catalog::find("deploy")
+    catalog::find("create")
         .map(|c| c.example)
         .unwrap_or("deploy")
 }

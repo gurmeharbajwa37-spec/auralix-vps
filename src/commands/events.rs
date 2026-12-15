@@ -23,6 +23,19 @@ async fn handle_event(
 ) -> Result<()> {
     let data = framework.user_data;
     match event {
+        serenity::FullEvent::Message { new_message } => {
+            // Debug-level visibility into the message pipeline. Never log
+            // message bodies: only metadata, so secrets cannot leak.
+            tracing::debug!(
+                target: "events",
+                author = %new_message.author.id,
+                bot = new_message.author.bot,
+                guild = ?new_message.guild_id.map(|g| g.get()),
+                channel = %new_message.channel_id,
+                content_len = new_message.content.chars().count(),
+                "message received"
+            );
+        }
         serenity::FullEvent::GuildMemberAddition {
             new_member: member, ..
         } => {

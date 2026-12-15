@@ -2,6 +2,7 @@
 //!
 //! Business logic lives here (not in command handlers) so it is testable.
 
+pub mod createflow;
 pub mod expiry;
 pub mod health;
 pub mod jobs;
@@ -31,12 +32,40 @@ pub fn noop_progress() -> ProgressFn {
     Arc::new(|_, _| {})
 }
 
-/// Create a VPS end-to-end: quota check, DB row, runtime create, address wait.
+/// Create a VPS end-to-end on the local node: quota check, DB row, runtime
+/// create, address wait.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_vps(
     cfg: &Config,
     db: &Db,
     runtimes: &RuntimeRegistry,
+    owner_id: u64,
+    guild_id: Option<u64>,
+    name: &str,
+    image: &str,
+    os_key: &str,
+    cpu: u32,
+    memory_mb: u32,
+    disk_gb: u32,
+    kvm: bool,
+    source: &str,
+    progress: ProgressFn,
+) -> Result<Vps> {
+    create_vps_on(
+        cfg, db, runtimes, "local", owner_id, guild_id, name, image, os_key, cpu, memory_mb,
+        disk_gb, kvm, source, progress,
+    )
+    .await
+}
+
+/// Create a VPS end-to-end on a named node. Placement falls back to the local
+/// runtime when the node has no dedicated backend registered.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_vps_on(
+    cfg: &Config,
+    db: &Db,
+    runtimes: &RuntimeRegistry,
+    node: &str,
     owner_id: u64,
     guild_id: Option<u64>,
     name: &str,
@@ -66,11 +95,11 @@ pub async fn create_vps(
         )));
     }
 
-    let runtime = runtimes.for_node("local")?;
+    let runtime = runtimes.for_node(node)?;
     let vps = repo::draft(
         name,
         owner_id,
-        "local",
+        node,
         runtime.kind().as_str(),
         image,
         os_key,
@@ -93,7 +122,7 @@ pub async fn create_vps(
         memory_mb,
         disk_gb,
         kvm,
-        node: "local".into(),
+        node: node.to_string(),
     };
 
     let created = runtime.create(&spec).await.inspect_err(|e| {

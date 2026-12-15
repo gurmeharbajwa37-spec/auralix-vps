@@ -88,9 +88,9 @@ impl InteractionCtx {
 
 /// Route a component interaction to its handler.
 pub async fn handle(data: Arc<crate::commands::Data>, serenity: serenity::Context) {
-    let mut collector = serenity::collector::ComponentInteractionCollector::new(&serenity)
-        .timeout(std::time::Duration::from_secs(300))
-        .stream();
+    // No timeout: a collector with a duration dies permanently when it fires,
+    // which silently disabled every button after five minutes of uptime.
+    let mut collector = serenity::collector::ComponentInteractionCollector::new(&serenity).stream();
     use futures_util::StreamExt;
     while let Some(interaction) = collector.next().await {
         let custom_id = interaction.data.custom_id.clone();
@@ -121,7 +121,17 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
         .map(|v| *v)
         .unwrap_or(0);
     let privileged = scope == "dash" || scope == "help" || scope == "os";
-    if !privileged && author_id != 0 && ctx.user() != author_id && !ctx.is_admin().await {
+    let mut allowed =
+        privileged || author_id == 0 || ctx.user() == author_id || ctx.is_admin().await;
+    // A parked secret may also be retried by the user it is addressed to.
+    if !allowed && scope == "dm" {
+        if let Some(token) = parts.get(3) {
+            if let Ok(Some(target)) = ctx.data.db.kv_get(&format!("dm-target:{token}")).await {
+                allowed = target.parse::<u64>().ok() == Some(ctx.user());
+            }
+        }
+    }
+    if !allowed {
         ctx.refuse("Only the command author can use these buttons.")
             .await;
         return Ok(());
@@ -135,8 +145,30 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
         "dm" => retry_dm(&ctx, &parts).await,
         "confirm" => confirm_action(&ctx, &parts).await,
         "cancel" => cancel_action(&ctx).await,
+        "create" => create_action(&ctx, &parts).await,
         _ => {
             ctx.refuse("That button has expired.").await;
+            Ok(())
+        }
+    }
+}
+
+/// Guided `&create` flow: node → virtualization → OS → deploy.
+async fn create_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let step = parts.get(2).copied().unwrap_or_default();
+    let token = parts.get(3).copied().unwrap_or_default();
+    if token.is_empty() {
+        ctx.refuse("This create session expired. Run `&create` again.")
+            .await;
+        return Ok(());
+    }
+    match step {
+        "node" => crate::commands::create::handle_node(ctx, token).await,
+        "virt" => crate::commands::create::handle_virt(ctx, token, parts.get(4).copied()).await,
+        "os" => crate::commands::create::handle_os(ctx, token).await,
+        "cancel" => crate::commands::create::handle_cancel(ctx, token).await,
+        _ => {
+            ctx.refuse("Unknown create step.").await;
             Ok(())
         }
     }
@@ -293,7 +325,8 @@ async fn dashboard_controls(ctx: &InteractionCtx, parts: &[&str]) -> crate::erro
 }
 
 async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
-    let token = parts.get(2).copied().unwrap_or_default();
+    // Custom id: `aur:dm:retry:<token>`.
+    let token = parts.get(3).copied().unwrap_or_default();
     // Pending DM payloads live in the keyvals table under dm-pending:<token>.
     let payload = ctx
         .data
@@ -301,8 +334,17 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
         .kv_get(&format!("dm-pending:{token}"))
         .await?
         .ok_or_else(|| crate::errors::AuralixError::not_found("this DM retry link expired"))?;
-    let user = ctx.interaction.user.id;
-    match user
+    // Secrets for another user are always delivered to that user, never to
+    // whoever pressed the button.
+    let target = ctx
+        .data
+        .db
+        .kv_get(&format!("dm-target:{token}"))
+        .await?
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .map(serenity::UserId::new)
+        .unwrap_or(ctx.interaction.user.id);
+    match target
         .direct_message(
             &ctx.serenity.http,
             serenity::CreateMessage::new().content(&payload),
@@ -311,6 +353,7 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
     {
         Ok(_) => {
             let _ = ctx.data.db.kv_clear(&format!("dm-pending:{token}")).await;
+            let _ = ctx.data.db.kv_clear(&format!("dm-target:{token}")).await;
             ctx.refuse("Sent! Check your direct messages.").await;
         }
         Err(_) => {

@@ -391,7 +391,7 @@ async fn usage_suggestions_cover_typos() {
     );
     assert_eq!(
         auralix_vps::commands::catalog::suggest("deplo", 2).map(|c| c.name),
-        Some("deploy")
+        Some("create")
     );
     // Every catalog entry has usage + example text for error cards.
     for cmd in catalog {
@@ -428,14 +428,81 @@ async fn audit_trail_records_admin_actions() {
 }
 
 #[tokio::test]
+async fn guided_create_deploys_on_selected_node() {
+    let (_cfg, data) = setup().await;
+    let flow = auralix_vps::vps::createflow::CreateFlow::new(42, Some(7), 42, 2048, 2, 20)
+        .unwrap()
+        .with_node("local")
+        .unwrap()
+        .with_virt(false)
+        .with_image("ubuntu-24.04")
+        .unwrap();
+    assert!(flow.is_complete());
+    let token = auralix_vps::vps::createflow::new_token().unwrap();
+    flow.save(&data.db, &token).await.unwrap();
+    let loaded = auralix_vps::vps::createflow::CreateFlow::load(&data.db, &token)
+        .await
+        .unwrap()
+        .expect("flow persisted");
+    assert_eq!(loaded, flow);
+
+    let img = auralix_vps::vps::osimages::resolve(Some("ubuntu-24.04")).unwrap();
+    let node = loaded.node.as_deref().unwrap();
+    let row = vps::create_vps_on(
+        &data.config,
+        &data.db,
+        &data.runtimes,
+        node,
+        loaded.owner_id,
+        loaded.guild_id,
+        &loaded.name,
+        &img.image,
+        &img.key,
+        loaded.cpu,
+        loaded.memory_mb,
+        loaded.disk_gb,
+        loaded.kvm.unwrap(),
+        "free",
+        vps::noop_progress(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row.owner_id, 42);
+    assert_eq!(row.node, "local");
+    assert_eq!(row.os, "ubuntu-24.04");
+
+    auralix_vps::vps::createflow::CreateFlow::clear(&data.db, &token)
+        .await
+        .unwrap();
+    assert!(
+        auralix_vps::vps::createflow::CreateFlow::load(&data.db, &token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn database_backup_roundtrip() {
     let (_cfg, data) = setup().await;
     // Point the config at a real file so backup has something to copy.
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("test.db");
-    let file_db = Db::connect(&format!("sqlite://{}", db_path.display()))
-        .await
-        .unwrap();
+    let url = format!("sqlite://{}", db_path.display());
+    // Opening a fresh WAL database can stall for tens of seconds on slow
+    // overlay filesystems; retry like the bot's own startup path does.
+    let mut attempt = 0;
+    let file_db = loop {
+        match Db::connect(&url).await {
+            Ok(db) => break db,
+            Err(e) if attempt < 2 => {
+                attempt += 1;
+                eprintln!("db connect retry {attempt}: {e}");
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            Err(e) => panic!("db connect failed: {e}"),
+        }
+    };
     file_db.migrate().await.unwrap();
     let data = Data {
         config: Arc::new(Config {

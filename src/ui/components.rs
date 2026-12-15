@@ -92,6 +92,70 @@ pub fn os_select(oses: &[String]) -> serenity::CreateActionRow {
     )
 }
 
+/// Step 1 of the guided create flow: node selection.
+pub fn node_select(token: &str, nodes: &[(String, String)]) -> serenity::CreateActionRow {
+    let options: Vec<serenity::CreateSelectMenuOption> = nodes
+        .iter()
+        .take(25)
+        .enumerate()
+        .map(|(idx, (name, kind))| {
+            serenity::CreateSelectMenuOption::new(name.clone(), idx.to_string())
+                .description(format!("runtime: {kind}"))
+        })
+        .collect();
+    serenity::CreateActionRow::SelectMenu(
+        serenity::CreateSelectMenu::new(
+            format!("aur:create:node:{token}"),
+            serenity::CreateSelectMenuKind::String { options },
+        )
+        .placeholder("Select a node"),
+    )
+}
+
+/// Step 2 of the guided create flow: container or KVM virtual machine.
+pub fn create_virt_row(token: &str, kvm_available: bool) -> serenity::CreateActionRow {
+    let mut kvm = serenity::CreateButton::new(format!("aur:create:virt:{token}:v"))
+        .label("Virtual machine (KVM)")
+        .style(serenity::ButtonStyle::Primary);
+    if !kvm_available {
+        kvm = kvm.disabled(true);
+    }
+    serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(format!("aur:create:virt:{token}:c"))
+            .label("Container (LXC)")
+            .style(serenity::ButtonStyle::Success),
+        kvm,
+    ])
+}
+
+/// Step 3 of the guided create flow: OS image selection.
+pub fn create_os_select(token: &str, images: &[(String, String)]) -> serenity::CreateActionRow {
+    let options: Vec<serenity::CreateSelectMenuOption> = images
+        .iter()
+        .take(25)
+        .map(|(key, label)| {
+            serenity::CreateSelectMenuOption::new(label.clone(), key.clone())
+                .description(key.clone())
+        })
+        .collect();
+    serenity::CreateActionRow::SelectMenu(
+        serenity::CreateSelectMenu::new(
+            format!("aur:create:os:{token}"),
+            serenity::CreateSelectMenuKind::String { options },
+        )
+        .placeholder("Select an operating system"),
+    )
+}
+
+/// Cancel button for guided flows.
+pub fn create_cancel_row(token: &str) -> serenity::CreateActionRow {
+    serenity::CreateActionRow::Buttons(vec![serenity::CreateButton::new(format!(
+        "aur:create:cancel:{token}"
+    ))
+    .label("Cancel")
+    .style(serenity::ButtonStyle::Secondary)])
+}
+
 /// Select menu for help categories.
 pub fn help_select(categories: &[String]) -> serenity::CreateActionRow {
     let options: Vec<serenity::CreateSelectMenuOption> = categories
@@ -119,5 +183,22 @@ mod tests {
         assert_eq!(page_count(10, 10), 1);
         assert_eq!(page_count(11, 10), 2);
         assert_eq!(page_count(25, 10), 3);
+    }
+
+    #[test]
+    fn create_flow_components_use_the_aur_grammar() {
+        let token = "TOKEN123";
+        let nodes = vec![("local".to_string(), "incus".to_string())];
+        let rows = vec![
+            node_select(token, &nodes),
+            create_virt_row(token, false),
+            create_os_select(token, &[("debian-12".to_string(), "Debian 12".to_string())]),
+            create_cancel_row(token),
+        ];
+        for row in rows {
+            let json = serde_json::to_string(&row).expect("component json");
+            assert!(json.contains("\"custom_id\":\"aur:create:"), "{json}");
+            assert!(json.contains(token), "{json}");
+        }
     }
 }

@@ -22,10 +22,7 @@ async fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--serve-health") {
         let redactor = Arc::new(Redactor::new());
         redactor.register(&config.discord_token);
-        let db = Db::connect(&config.database_url)
-            .await
-            .map_err(anyhow::Error::from)?;
-        db.migrate().await.map_err(anyhow::Error::from)?;
+        let db = open_db(&config.database_url, config.auto_migrate).await?;
         let runtimes = Arc::new(build_runtimes(&config, &redactor));
         let data = Arc::new(Data {
             config,
@@ -46,10 +43,7 @@ async fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--self-check") {
         let redactor = Arc::new(Redactor::new());
         redactor.register(&config.discord_token);
-        let db = Db::connect(&config.database_url)
-            .await
-            .map_err(anyhow::Error::from)?;
-        db.migrate().await.map_err(anyhow::Error::from)?;
+        let db = open_db(&config.database_url, config.auto_migrate).await?;
         let runtimes = Arc::new(build_runtimes(&config, &redactor));
         let data = Data {
             config,
@@ -84,12 +78,7 @@ async fn main() -> anyhow::Result<()> {
     init_tracing(&config.log_level);
 
     // Storage.
-    let db = Db::connect(&config.database_url)
-        .await
-        .map_err(anyhow::Error::from)?;
-    if config.auto_migrate {
-        db.migrate().await.map_err(anyhow::Error::from)?;
-    }
+    let db = open_db(&config.database_url, config.auto_migrate).await?;
     tracing::info!(target: "boot", "database ready at {}", config.database_url);
 
     // Runtime backends.
@@ -132,6 +121,17 @@ async fn main() -> anyhow::Result<()> {
             commands: commands::command_list(),
             on_error: |err| Box::pin(commands::on_error(err)),
             event_handler: commands::events::on_event,
+            pre_command: |ctx| {
+                Box::pin(async move {
+                    tracing::info!(
+                        target: "commands",
+                        command = %ctx.command().qualified_name,
+                        user = %ctx.author().id,
+                        guild = ?ctx.guild_id().map(|g| g.get()),
+                        "command invoked"
+                    );
+                })
+            },
             prefix_options: poise::PrefixFrameworkOptions {
                 prefix: Some(cfg.default_prefix.clone().into()),
                 case_insensitive_commands: true,
@@ -199,6 +199,36 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(target: "boot", "goodbye");
     Ok(())
+}
+
+/// Open the database, retrying briefly when a previous instance is still
+/// releasing SQLite locks during a restart. Never panics: a lasting failure
+/// becomes a normal error with context.
+async fn open_db(url: &str, auto_migrate: bool) -> anyhow::Result<Db> {
+    const ATTEMPTS: u32 = 6;
+    let mut last_error: Option<anyhow::Error> = None;
+    for attempt in 1..=ATTEMPTS {
+        match Db::connect(url).await {
+            Ok(db) => {
+                if !auto_migrate {
+                    return Ok(db);
+                }
+                match db.migrate().await {
+                    Ok(()) => return Ok(db),
+                    Err(err) => last_error = Some(anyhow::Error::from(err)),
+                }
+            }
+            Err(err) => last_error = Some(anyhow::Error::from(err)),
+        }
+        if attempt < ATTEMPTS {
+            eprintln!("database unavailable (attempt {attempt}/{ATTEMPTS}); retrying in 2s");
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+    match last_error {
+        Some(err) => Err(err.context("database could not be opened")),
+        None => Err(anyhow::anyhow!("database could not be opened")),
+    }
 }
 
 /// Dynamic per-guild prefix: reads the cached guild prefix and returns the

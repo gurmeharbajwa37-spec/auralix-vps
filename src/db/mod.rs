@@ -45,7 +45,9 @@ impl Db {
         let pool = SqlitePoolOptions::new()
             .max_connections(8)
             .min_connections(1)
-            .acquire_timeout(Duration::from_secs(10))
+            // Cold opens on slow/overlay filesystems can take longer than the
+            // old 10s budget; a timeout here kills the process needlessly.
+            .acquire_timeout(Duration::from_secs(30))
             .idle_timeout(Duration::from_secs(300))
             .connect_with(opts)
             .await?;
@@ -57,10 +59,28 @@ impl Db {
         Self::connect("sqlite::memory:").await
     }
 
-    /// Run embedded migrations.
+    /// Run embedded migrations. Retries briefly because a previous instance
+    /// (or a busy filesystem) can hold SQLite locks for a few seconds right
+    /// after a restart; a transient lock must not kill the process.
     pub async fn migrate(&self) -> Result<()> {
-        sqlx::migrate!("./migrations").run(&self.pool).await?;
-        Ok(())
+        let migrator = sqlx::migrate!("./migrations");
+        let mut last: Option<sqlx::migrate::MigrateError> = None;
+        for attempt in 1..=3u32 {
+            match migrator.run(&self.pool).await {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    tracing::warn!(target: "db", "migration attempt {attempt}/3 failed: {err}");
+                    last = Some(err);
+                }
+            }
+            if attempt < 3 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        match last {
+            Some(err) => Err(AuralixError::Database(err.to_string())),
+            None => Ok(()),
+        }
     }
 
     /// The underlying pool.

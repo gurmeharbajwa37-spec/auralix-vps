@@ -113,7 +113,7 @@ pub fn help_search(brand: &str, prefix: &str, query: &str, results: &[&CommandIn
 /// Quick help card: the essential commands.
 pub fn quick_help(brand: &str, prefix: &str) -> Card {
     let essential = [
-        "deploy", "myvps", "vpsinfo", "ssh", "ports", "help", "status",
+        "create", "myvps", "vpsinfo", "ssh", "ports", "help", "status",
     ];
     let desc = essential
         .iter()

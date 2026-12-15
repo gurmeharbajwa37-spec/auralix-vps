@@ -230,6 +230,21 @@ impl RuntimeRegistry {
         self.local.unwrap_or(RuntimeKind::Mock)
     }
 
+    /// Registered node names with their runtime kind, local first.
+    pub fn node_kinds(&self) -> Vec<(String, RuntimeKind)> {
+        let mut nodes: Vec<(String, RuntimeKind)> = self
+            .runtimes
+            .iter()
+            .map(|(name, runtime)| (name.clone(), runtime.kind()))
+            .collect();
+        nodes.sort_by(|a, b| {
+            let a_local = a.0 != "local";
+            let b_local = b.0 != "local";
+            a_local.cmp(&b_local).then_with(|| a.0.cmp(&b.0))
+        });
+        nodes
+    }
+
     /// Number of registered nodes.
     pub fn len(&self) -> usize {
         self.runtimes.len()

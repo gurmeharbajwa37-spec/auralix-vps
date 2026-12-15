@@ -91,13 +91,13 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     // ---------------- vps lifecycle ----------------
     CommandInfo {
-        name: "deploy",
-        aliases: &["create"],
-        usage: "deploy <name> [cpu] [memory] [disk]",
-        example: "deploy web-1 2 2048 20",
+        name: "create",
+        aliases: &["deploy", "new"],
+        usage: "create <ram_gb> <cpu> <disk_gb> [@user]",
+        example: "create 2 2 20 @user",
         category: "vps",
         permission: Permission::Public,
-        description: "Deploy a new VPS (free deploy, quotas apply)",
+        description: "Guided VPS creation: node → virtualization → OS → deploy",
     },
     CommandInfo {
         name: "deploy-status",
@@ -1442,9 +1442,19 @@ mod tests {
     }
 
     #[test]
+    fn create_replaces_deploy() {
+        let create = find("create").expect("create entry");
+        assert_eq!(create.name, "create");
+        assert!(create.aliases.contains(&"deploy"));
+        assert_eq!(find("deploy").map(|c| c.name), Some("create"));
+        assert_eq!(create.usage, "create <ram_gb> <cpu> <disk_gb> [@user]");
+    }
+
+    #[test]
     fn suggestions() {
         assert_eq!(suggest("hlep", 2).map(|c| c.name), Some("help"));
-        assert_eq!(suggest("deploy", 2).map(|c| c.name), Some("deploy"));
+        assert_eq!(suggest("deploy", 2).map(|c| c.name), Some("create"));
+        assert_eq!(suggest("create", 2).map(|c| c.name), Some("create"));
         assert!(suggest("zzzzzzzz", 2).is_none());
     }
 

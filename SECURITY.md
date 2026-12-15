@@ -76,7 +76,7 @@ webpki 0.103.17, which include the fixes.
 
 ## Known limitations
 
-- `&deploy` secrets are generated server-side; users should rotate with
+- `&create` (alias `&deploy`) secrets are generated server-side; users should rotate with
   `&password-rotate` after first login (one command, DM-delivered).
 - Shareable terminal sessions use the `sshx` binary when present; otherwise a token-
   protected web-terminal link is issued and the operator must expose the internal

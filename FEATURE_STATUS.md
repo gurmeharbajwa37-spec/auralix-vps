@@ -7,7 +7,7 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 
 | Feature | Status | Notes |
 |---|---|---|
-| deploy / create | done | quota gates, persisted job, progress card, DM password delivery |
+| create (alias: deploy) | done | guided flow: resources → node select → container/VM → OS select → background deploy; quota gates, persisted job, DM delivery |
 | deploy-status | done | reads the persistent job queue |
 | delete-vps | done | confirm button, runtime delete + soft delete, audit |
 | start / stop / restart-vps | done | lifecycle with DB sync + button actions on cards |

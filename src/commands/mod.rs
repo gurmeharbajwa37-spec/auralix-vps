@@ -6,6 +6,7 @@ pub mod access;
 pub mod admin;
 pub mod ai;
 pub mod catalog;
+pub mod create;
 pub mod dm;
 pub mod events;
 pub mod interactions;
@@ -332,7 +333,7 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         misc::userinfo(),
         prefix_cmds::prefix(),
         prefix_cmds::set_prefix(),
-        vps::deploy(),
+        create::create(),
         vps::deploy_status(),
         vps::myvps(),
         vps::vpsinfo(),

@@ -10,7 +10,7 @@ use crate::vps::jobs;
 use crate::vps::{self, osimages, repo};
 
 /// Show progress of a deploy job.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "deploy-status")]
 pub async fn deploy_status(
     ctx: Context<'_>,
     #[description = "Job id"] job_id: Option<i64>,
@@ -83,7 +83,7 @@ pub async fn deploy_status(
 }
 
 /// List your VPS instances.
-#[poise::command(prefix_command, aliases("my"))]
+#[poise::command(prefix_command, rename = "myvps", aliases("my"))]
 pub async fn myvps(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -107,7 +107,7 @@ pub async fn myvps(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Show the full card for one VPS.
-#[poise::command(prefix_command, aliases("vps-card"))]
+#[poise::command(prefix_command, rename = "vpsinfo", aliases("vps-card"))]
 pub async fn vpsinfo(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -272,7 +272,7 @@ async fn run_lifecycle(
 }
 
 /// Power on a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "start")]
 pub async fn start(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -281,7 +281,7 @@ pub async fn start(
 }
 
 /// Power off a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "stop")]
 pub async fn stop(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -290,7 +290,7 @@ pub async fn stop(
 }
 
 /// Restart a VPS.
-#[poise::command(prefix_command, aliases("restart"))]
+#[poise::command(prefix_command, rename = "restart-vps", aliases("restart"))]
 pub async fn restart_vps(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -299,7 +299,7 @@ pub async fn restart_vps(
 }
 
 /// Delete a VPS permanently (confirm required).
-#[poise::command(prefix_command, aliases("destroy"))]
+#[poise::command(prefix_command, rename = "delete-vps", aliases("destroy"))]
 pub async fn delete_vps(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -349,7 +349,7 @@ pub async fn delete_vps(
 }
 
 /// Resize a VPS.
-#[poise::command(prefix_command, aliases("resize"))]
+#[poise::command(prefix_command, rename = "resize-vps", aliases("resize"))]
 pub async fn resize_vps(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -421,7 +421,7 @@ pub async fn resize_vps(
 }
 
 /// Clone a VPS.
-#[poise::command(prefix_command, aliases("clone"))]
+#[poise::command(prefix_command, rename = "clone-vps", aliases("clone"))]
 pub async fn clone_vps(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -495,7 +495,7 @@ pub async fn clone_vps(
 }
 
 /// Create a backup archive of a VPS.
-#[poise::command(prefix_command, aliases("backup"))]
+#[poise::command(prefix_command, rename = "backup-vps", aliases("backup"))]
 pub async fn backup_vps(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -550,7 +550,7 @@ pub async fn backup_vps(
 }
 
 /// Restore a backup to a new VPS.
-#[poise::command(prefix_command, aliases("restore"))]
+#[poise::command(prefix_command, rename = "restore-vps", aliases("restore"))]
 pub async fn restore_vps(
     ctx: Context<'_>,
     name: Option<String>,
@@ -626,7 +626,7 @@ pub async fn restore_vps(
 }
 
 /// Migrate a VPS to another node (confirm required).
-#[poise::command(prefix_command, aliases("migrate"))]
+#[poise::command(prefix_command, rename = "migrate-vps", aliases("migrate"))]
 pub async fn migrate_vps(
     ctx: Context<'_>,
     name: Option<String>,
@@ -670,158 +670,8 @@ pub async fn migrate_vps(
     Ok(())
 }
 
-/// Create a snapshot.
-#[poise::command(prefix_command, aliases("snap"))]
-pub async fn snapshot_create(
-    ctx: Context<'_>,
-    name: Option<String>,
-    snap_name: Option<String>,
-) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::VpsUser).await? {
-        return Ok(());
-    }
-    let data = ctx.data();
-    let brand = &data.config.brand;
-    let (Some(name), Some(snap)) = (name, snap_name) else {
-        send_card(ctx, usage_card(ctx, "snapshot-create").await).await?;
-        return Ok(());
-    };
-    let actor = super::actor_for(data, ctx.author().id.get()).await;
-    let handle = send_card(
-        ctx,
-        ui::busy(
-            "vps",
-            brand,
-            "\u{1F4F8} Creating snapshot\u{2026}",
-            &format!("Capturing a point-in-time copy of **{name}** as `{snap}`."),
-            "about 5\u{2013}30 seconds",
-        ),
-    )
-    .await?;
-    let result = async {
-        let row = vps::get_owned_or_admin(&data.db, &name, &actor).await?;
-        vps::snapshot_create(&data.db, &data.runtimes, &row, &snap).await
-    }
-    .await;
-    match result {
-        Ok(snap) => {
-            handle
-                .edit(
-                    ctx,
-                    ui::success(
-                        "vps",
-                        brand,
-                        "Snapshot created",
-                        &format!("`{snap}` saved on **{name}**."),
-                    )
-                    .into_reply(),
-                )
-                .await?;
-        }
-        Err(e) => {
-            handle
-                .edit(
-                    ctx,
-                    ui::error(
-                        "vps",
-                        brand,
-                        &e.to_string(),
-                        "Snapshot names: 3-32 chars, a-z 0-9 dash.",
-                        "AUR-E-VAL",
-                    )
-                    .into_reply(),
-                )
-                .await?;
-        }
-    }
-    Ok(())
-}
-
-/// List snapshots of a VPS.
-#[poise::command(prefix_command, aliases("snaps"))]
-pub async fn snapshot_list(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::VpsUser).await? {
-        return Ok(());
-    }
-    let data = ctx.data();
-    let brand = &data.config.brand;
-    let Some(name) = name else {
-        send_card(ctx, usage_card(ctx, "snapshot-list").await).await?;
-        return Ok(());
-    };
-    let actor = super::actor_for(data, ctx.author().id.get()).await;
-    let result = async {
-        let row = vps::get_owned_or_admin(&data.db, &name, &actor).await?;
-        vps::snapshot_list(&data.db, &data.runtimes, &row).await
-    }
-    .await;
-    match result {
-        Ok(snaps) => {
-            let lines: Vec<String> = snaps
-                .iter()
-                .map(|s| format!("`{}` \u{2022} <t:{}:R>", s.name, s.created_at))
-                .collect();
-            send_card(
-                ctx,
-                ui::list_page(
-                    "vps",
-                    brand,
-                    &format!("Snapshots \u{2022} {name}"),
-                    &lines,
-                    0,
-                    10,
-                    "snaps",
-                    "No snapshots yet. Create one with `&snapshot-create`.",
-                ),
-            )
-            .await?;
-        }
-        Err(e) => {
-            send_card(
-                ctx,
-                ui::error("vps", brand, &e.to_string(), "Check the name.", "AUR-E-404"),
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-/// Delete a snapshot (confirm required).
-#[poise::command(prefix_command)]
-pub async fn snapshot_delete(
-    ctx: Context<'_>,
-    name: Option<String>,
-    snap_name: Option<String>,
-) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::VpsUser).await? {
-        return Ok(());
-    }
-    let data = ctx.data();
-    let brand = &data.config.brand;
-    let (Some(name), Some(snap)) = (name, snap_name) else {
-        send_card(ctx, usage_card(ctx, "snapshot-delete").await).await?;
-        return Ok(());
-    };
-    let confirm_id = format!("aur:confirm:snapshot-delete:{name}:{snap}");
-    let cancel_id = format!("aur:cancel:{name}");
-    send_card(
-        ctx,
-        ui::confirm(
-            "vps",
-            brand,
-            &format!("Delete snapshot {snap}?"),
-            &format!("Snapshot `{snap}` on **{name}** will be removed."),
-            &confirm_id,
-            &cancel_id,
-        ),
-    )
-    .await?;
-    Ok(())
-}
-
 /// Extend expiry of your VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "renew")]
 pub async fn renew(ctx: Context<'_>, name: Option<String>, days: Option<i64>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -878,7 +728,7 @@ pub async fn renew(ctx: Context<'_>, name: Option<String>, days: Option<i64>) ->
 }
 
 /// Browse supported OS images (select menu).
-#[poise::command(prefix_command, aliases("images"))]
+#[poise::command(prefix_command, rename = "os-list", aliases("images"))]
 pub async fn os_list(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -914,7 +764,7 @@ pub async fn os_list(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// List every VPS in the fleet.
-#[poise::command(prefix_command, aliases("fleet"))]
+#[poise::command(prefix_command, rename = "list-all", aliases("fleet"))]
 pub async fn list_all(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -951,7 +801,7 @@ pub async fn list_all(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// List raw runtime instances.
-#[poise::command(prefix_command, aliases("instances"))]
+#[poise::command(prefix_command, rename = "lxc-list", aliases("instances"))]
 pub async fn lxc_list(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -1017,7 +867,7 @@ pub async fn lxc_list(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Find runtime instances by name fragment.
-#[poise::command(prefix_command, aliases("instance-find"))]
+#[poise::command(prefix_command, rename = "lxc-instance-find", aliases("instance-find"))]
 pub async fn lxc_instance_find(ctx: Context<'_>, term: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

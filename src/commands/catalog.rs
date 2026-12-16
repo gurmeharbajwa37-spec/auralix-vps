@@ -217,33 +217,6 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Migrate a VPS to another node (confirm required)",
     },
     CommandInfo {
-        name: "snapshot-create",
-        aliases: &["snap"],
-        usage: "snapshot-create <name> <snap-name>",
-        example: "snapshot-create web-1 pre-update",
-        category: "vps",
-        permission: Permission::VpsUser,
-        description: "Create a snapshot",
-    },
-    CommandInfo {
-        name: "snapshot-list",
-        aliases: &["snaps"],
-        usage: "snapshot-list <name>",
-        example: "snapshot-list web-1",
-        category: "vps",
-        permission: Permission::VpsUser,
-        description: "List snapshots of a VPS",
-    },
-    CommandInfo {
-        name: "snapshot-delete",
-        aliases: &[],
-        usage: "snapshot-delete <name> <snap-name>",
-        example: "snapshot-delete web-1 pre-update",
-        category: "vps",
-        permission: Permission::VpsUser,
-        description: "Delete a snapshot (confirm required)",
-    },
-    CommandInfo {
         name: "renew",
         aliases: &[],
         usage: "renew <name> [days]",
@@ -1409,6 +1382,15 @@ pub fn suggest(input: &str, max_distance: usize) -> Option<&'static CommandInfo>
 /// All commands in a category.
 pub fn by_category(category: &str) -> Vec<&'static CommandInfo> {
     COMMANDS.iter().filter(|c| c.category == category).collect()
+}
+
+/// Resolve a category key or display name to its canonical key.
+pub fn category_key(input: &str) -> Option<&'static str> {
+    let needle = input.trim().to_ascii_lowercase();
+    CATEGORIES
+        .iter()
+        .find(|(key, name)| *key == needle || name.to_ascii_lowercase() == needle)
+        .map(|(key, _)| *key)
 }
 
 /// Category display name.

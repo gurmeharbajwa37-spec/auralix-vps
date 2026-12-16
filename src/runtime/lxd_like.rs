@@ -17,9 +17,7 @@ use crate::process::{self, Output};
 use crate::security::redaction;
 
 use super::procparse;
-use super::{
-    normalize_status, PortMap, RuntimeInstance, SnapshotInfo, VmMetrics, VmRuntime, VmSpec,
-};
+use super::{normalize_status, PortMap, RuntimeInstance, VmMetrics, VmRuntime, VmSpec};
 
 /// A CLI-driven LXD/Incus backend.
 pub struct LxdLikeRuntime {
@@ -439,39 +437,6 @@ impl VmRuntime for LxdLikeRuntime {
         self.run(&["copy", src, new_name]).await?;
         self.start(new_name).await?;
         self.info(new_name).await
-    }
-
-    async fn snapshot_create(&self, name: &str, snap: &str) -> Result<()> {
-        self.run(&["snapshot", name, snap]).await?;
-        Ok(())
-    }
-
-    async fn snapshot_list(&self, name: &str) -> Result<Vec<SnapshotInfo>> {
-        let out = self.run_ok(&["list", name, "--format", "json"]).await?;
-        let v: Vec<Value> = serde_json::from_str(&out)
-            .map_err(|e| AuralixError::runtime(format!("bad list json: {e}")))?;
-        let first = v.first().cloned().unwrap_or(Value::Null);
-        let snaps = first
-            .get("snapshots")
-            .and_then(|s| s.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut out = Vec::new();
-        for s in snaps {
-            let full = s.as_str().unwrap_or_default().to_string();
-            let short = full.rsplit('/').next().unwrap_or(&full).to_string();
-            out.push(SnapshotInfo {
-                name: short,
-                created_at: 0,
-                size_mb: 0,
-            });
-        }
-        Ok(out)
-    }
-
-    async fn snapshot_delete(&self, name: &str, snap: &str) -> Result<()> {
-        self.run(&["delete", &format!("{name}/{snap}")]).await?;
-        Ok(())
     }
 
     async fn backup(&self, name: &str, target_dir: &str) -> Result<String> {

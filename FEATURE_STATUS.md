@@ -17,7 +17,6 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 | clone-vps | done | name validation, duplicate rejection |
 | backup-vps / restore-vps | done | archive under `data/backups`, restore to new name |
 | migrate-vps | done | archive-based migration, confirm dialog; cross-node via agents is agent-future |
-| snapshot-create/list/delete | done | confirm on delete |
 | renew / renew-vps | done | extend from max(now, expiry) |
 | setexpire / removeexpire / extendexpire | done | days or YYYY-MM-DD, audit recorded |
 | suspend-vps / unsuspend-vps / suspension-logs | done | suspension history table |

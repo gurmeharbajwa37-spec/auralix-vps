@@ -22,7 +22,7 @@ use crate::vps::createflow::CreateFlow;
 use crate::vps::{jobs, osimages, quota, repo};
 
 /// Create a VPS through a guided flow: resources → node → type → OS → deploy.
-#[poise::command(prefix_command, aliases("deploy", "new"))]
+#[poise::command(prefix_command, rename = "create", aliases("deploy", "new"))]
 pub async fn create(
     ctx: Context<'_>,
     #[description = "RAM in GB"] ram_gb: Option<u32>,

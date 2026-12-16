@@ -353,11 +353,6 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
             "Restarting the instance and waiting for it to come back.",
             "about 5\u{2013}20 seconds",
         ),
-        "snapshot" => (
-            "\u{1F4F8} Creating snapshot\u{2026}",
-            "Capturing a point-in-time copy of the disk.",
-            "about 5\u{2013}30 seconds",
-        ),
         "manage" => (
             "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
             "Loading live status and metrics.",
@@ -437,38 +432,6 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
             let card = crate::commands::manage::open_card(&ctx.data, ctx.user(), &vps).await;
             ctx.edit_public(card).await;
         }
-        "snapshot" => match crate::vps::snapshot_create(
-            &ctx.data.db,
-            &ctx.data.runtimes,
-            &vps,
-            &format!("btn-{}", chrono::Utc::now().format("%m%d%H%M")),
-        )
-        .await
-        {
-            Ok(name) => {
-                let card = ui::success(
-                    "vps",
-                    &ctx.data.config.brand,
-                    "Snapshot created",
-                    &format!(
-                        "Snapshot `{name}` saved. List with `&snapshot-list {}`.",
-                        vps.name
-                    ),
-                )
-                .components(ui::components::vps_action_rows(&vps.id));
-                ctx.edit_private(card).await;
-            }
-            Err(e) => {
-                ctx.edit_private(ui::error(
-                    "vps",
-                    &ctx.data.config.brand,
-                    &e.to_string(),
-                    "Try `&snapshot-create` with a custom name.",
-                    "AUR-E-RTM",
-                ))
-                .await;
-            }
-        },
         _ => {
             ctx.edit_private(ui::error(
                 "vps",
@@ -484,14 +447,58 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
 }
 
 async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
-    let category = parts.get(2).copied().unwrap_or("general");
-    ctx.update_with(ui::help::help_category(
-        &ctx.data.config.brand,
-        &ctx.data.config.default_prefix,
-        category,
-    ))
-    .await;
+    let data = &ctx.data;
+    let brand = &data.config.brand;
+    let guild = ctx.interaction.guild_id.map(|g| g.get());
+    let prefix = crate::commands::prefix_for(data, guild).await;
+    let action = parts.get(2).copied().unwrap_or("home");
+    let arg = parts.get(3).copied().unwrap_or_default();
+    let selected = selected_help_value(ctx);
+    let card = match action {
+        "home" | "overview" | "page" => {
+            let page = arg.parse::<usize>().unwrap_or(0);
+            ui::help::help_overview(brand, &prefix, page)
+        }
+        "cat" | "category" => {
+            let page = parts
+                .get(4)
+                .and_then(|p| p.parse::<usize>().ok())
+                .unwrap_or(0);
+            let key = crate::commands::catalog::category_key(arg).unwrap_or(arg);
+            ui::help::help_category(brand, &prefix, key, page)
+        }
+        "cmd" | "command" => {
+            let name = if arg.is_empty() {
+                selected.unwrap_or_default()
+            } else {
+                arg.to_string()
+            };
+            match crate::commands::catalog::find(&name) {
+                Some(cmd) => ui::help::help_command(brand, &prefix, cmd),
+                None => ui::help::help_overview(brand, &prefix, 0),
+            }
+        }
+        "select" => {
+            let key = selected
+                .as_deref()
+                .and_then(crate::commands::catalog::category_key);
+            match key {
+                Some(key) => ui::help::help_category(brand, &prefix, key, 0),
+                None => ui::help::help_overview(brand, &prefix, 0),
+            }
+        }
+        "quick" => ui::help::quick_help(brand, &prefix),
+        _ => ui::help::help_overview(brand, &prefix, 0),
+    };
+    ctx.update_with(card).await;
     Ok(())
+}
+
+fn selected_help_value(ctx: &InteractionCtx) -> Option<String> {
+    match &ctx.interaction.data.kind {
+        serenity::ComponentInteractionDataKind::StringSelect { values } => values.first().cloned(),
+        _ => None,
+    }
 }
 
 async fn dashboard_controls(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {

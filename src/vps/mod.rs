@@ -401,53 +401,6 @@ pub async fn clone(
         .ok_or_else(|| AuralixError::runtime("clone row disappeared"))
 }
 
-/// Record a snapshot and create it in the runtime.
-pub async fn snapshot_create(
-    db: &Db,
-    runtimes: &RuntimeRegistry,
-    vps: &Vps,
-    snap: &str,
-) -> Result<String> {
-    let snap = validation::validate_vps_name(snap)
-        .map_err(|_| AuralixError::validation("snapshot name must be 3-32 chars, a-z 0-9 dash"))?;
-    let runtime = runtimes.for_node(&vps.node)?;
-    runtime.snapshot_create(&vps.name, &snap).await?;
-    sqlx::query("INSERT INTO snapshots (vps_id, name, kind, size_mb, created_at) VALUES (?, ?, 'snapshot', 0, ?)")
-        .bind(&vps.id)
-        .bind(&snap)
-        .bind(Utc::now().timestamp())
-        .execute(db.pool())
-        .await?;
-    Ok(snap)
-}
-
-/// List snapshots from the runtime.
-pub async fn snapshot_list(
-    _db: &Db,
-    runtimes: &RuntimeRegistry,
-    vps: &Vps,
-) -> Result<Vec<crate::runtime::SnapshotInfo>> {
-    let runtime = runtimes.for_node(&vps.node)?;
-    runtime.snapshot_list(&vps.name).await
-}
-
-/// Delete a snapshot in the runtime and DB.
-pub async fn snapshot_delete(
-    db: &Db,
-    runtimes: &RuntimeRegistry,
-    vps: &Vps,
-    snap: &str,
-) -> Result<()> {
-    let runtime = runtimes.for_node(&vps.node)?;
-    runtime.snapshot_delete(&vps.name, snap).await?;
-    sqlx::query("DELETE FROM snapshots WHERE vps_id = ? AND name = ?")
-        .bind(&vps.id)
-        .bind(snap)
-        .execute(db.pool())
-        .await?;
-    Ok(())
-}
-
 /// Backup to a directory; returns the archive path.
 pub async fn backup(
     db: &Db,
@@ -756,33 +709,6 @@ mod tests {
             .unwrap();
         let log = suspension_log(&db, &vps.id).await.unwrap();
         assert_eq!(log.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn snapshots_flow() {
-        let (cfg, db, reg) = setup().await;
-        let vps = create_vps(
-            &cfg,
-            &db,
-            &reg,
-            1,
-            None,
-            "snap-1",
-            "ubuntu:24.04",
-            "ubuntu",
-            1,
-            512,
-            10,
-            false,
-            "free",
-            noop_progress(),
-        )
-        .await
-        .unwrap();
-        snapshot_create(&db, &reg, &vps, "snap-a").await.unwrap();
-        assert_eq!(snapshot_list(&db, &reg, &vps).await.unwrap().len(), 1);
-        snapshot_delete(&db, &reg, &vps, "snap-a").await.unwrap();
-        assert!(snapshot_list(&db, &reg, &vps).await.unwrap().is_empty());
     }
 
     #[tokio::test]

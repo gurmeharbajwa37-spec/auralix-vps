@@ -38,7 +38,7 @@ async fn load_with_metrics(ctx: &Context<'_>, name: &str) -> Option<crate::vps::
 }
 
 /// Live auto-refreshing dashboard card.
-#[poise::command(prefix_command, aliases("dash"))]
+#[poise::command(prefix_command, rename = "dashboard", aliases("dash"))]
 pub async fn dashboard(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -81,7 +81,7 @@ pub async fn dashboard(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Fleet statistics snapshot.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "stats")]
 pub async fn stats(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -103,7 +103,7 @@ pub async fn stats(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// This server's VPS statistics.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "serverstats")]
 pub async fn serverstats(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -139,7 +139,7 @@ pub async fn serverstats(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// CPU usage now.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "cpu-monitor")]
 pub async fn cpu_monitor(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -176,7 +176,7 @@ pub async fn cpu_monitor(ctx: Context<'_>, name: Option<String>) -> Result<(), E
 }
 
 /// Network throughput of a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "bandwidth")]
 pub async fn bandwidth(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -222,7 +222,7 @@ pub async fn bandwidth(ctx: Context<'_>, name: Option<String>) -> Result<(), Err
 }
 
 /// Uptime of a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "uptime")]
 pub async fn uptime(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -266,7 +266,7 @@ pub async fn uptime(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
 }
 
 /// Bot host system health.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "system-health")]
 pub async fn system_health(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -288,7 +288,7 @@ pub async fn system_health(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Threshold check with per-resource results.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "resource-check")]
 pub async fn resource_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -364,7 +364,7 @@ pub async fn resource_check(ctx: Context<'_>, name: Option<String>) -> Result<()
 }
 
 /// Show alert thresholds.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "thresholds")]
 pub async fn thresholds(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -399,7 +399,7 @@ pub async fn thresholds(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Set alert thresholds.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "set-threshold")]
 pub async fn set_threshold(
     ctx: Context<'_>,
     cpu: Option<f64>,
@@ -463,7 +463,7 @@ pub async fn set_threshold(
 }
 
 /// Top processes inside a VPS.
-#[poise::command(prefix_command, aliases("top"))]
+#[poise::command(prefix_command, rename = "processes", aliases("top"))]
 pub async fn processes(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -540,7 +540,7 @@ pub async fn processes(ctx: Context<'_>, name: Option<String>) -> Result<(), Err
 }
 
 /// Neofetch-style VPS info card.
-#[poise::command(prefix_command, aliases("fetch"))]
+#[poise::command(prefix_command, rename = "neofetch", aliases("fetch"))]
 pub async fn neofetch(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -591,7 +591,7 @@ pub async fn neofetch(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
 }
 
 /// Run a connectivity test inside a VPS.
-#[poise::command(prefix_command, aliases("pingtest"))]
+#[poise::command(prefix_command, rename = "network-test", aliases("pingtest"))]
 pub async fn network_test(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -688,7 +688,7 @@ pub async fn network_test(ctx: Context<'_>, name: Option<String>) -> Result<(), 
 }
 
 /// Basic security posture check.
-#[poise::command(prefix_command, aliases("seccheck"))]
+#[poise::command(prefix_command, rename = "security-check", aliases("seccheck"))]
 pub async fn security_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -750,7 +750,7 @@ pub async fn security_check(ctx: Context<'_>, name: Option<String>) -> Result<()
 }
 
 /// Full diagnostics bundle for a VPS.
-#[poise::command(prefix_command, aliases("diag"))]
+#[poise::command(prefix_command, rename = "diagnostics", aliases("diag"))]
 pub async fn diagnostics(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -778,13 +778,9 @@ pub async fn diagnostics(ctx: Context<'_>, name: Option<String>) -> Result<(), E
     let ports = crate::network::ports::list_ports(data.db.pool(), &row.id)
         .await?
         .len();
-    let snaps = vps::snapshot_list(&data.db, &data.runtimes, &row)
-        .await
-        .map(|s| s.len())
-        .unwrap_or(0);
     let score = row.health_score();
     let desc = format!(
-        "Status: **{}**\nHealth score: **{}/100** ({})\nCPU {} \u{2022} RAM {} \u{2022} Disk {}\nPorts: {ports} \u{2022} Snapshots: {snaps}\nNode: **{}** \u{2022} Runtime: **{}**",
+        "Status: **{}**\nHealth score: **{}/100** ({})\nCPU {} \u{2022} RAM {} \u{2022} Disk {}\nPorts: {ports}\nNode: **{}** \u{2022} Runtime: **{}**",
         row.status,
         score,
         crate::vps::health::score_label(score),
@@ -808,7 +804,7 @@ pub async fn diagnostics(ctx: Context<'_>, name: Option<String>) -> Result<(), E
 }
 
 /// Audit one VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "vps-audit")]
 pub async fn vps_audit(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -868,7 +864,7 @@ pub async fn vps_audit(ctx: Context<'_>, name: Option<String>) -> Result<(), Err
 }
 
 /// Audit every VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "vps-audit-all")]
 pub async fn vps_audit_all(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

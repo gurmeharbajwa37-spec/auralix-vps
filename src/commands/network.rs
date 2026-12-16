@@ -23,7 +23,7 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
 }
 
 /// List open ports of a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ports")]
 pub async fn ports(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -82,7 +82,7 @@ pub async fn ports(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> 
 }
 
 /// Open a port on your VPS.
-#[poise::command(prefix_command, aliases("open-port"))]
+#[poise::command(prefix_command, rename = "ports-add-user", aliases("open-port"))]
 pub async fn ports_add_user(
     ctx: Context<'_>,
     name: Option<String>,
@@ -140,7 +140,7 @@ pub async fn ports_add_user(
 }
 
 /// Close one of your ports.
-#[poise::command(prefix_command, aliases("close-port"))]
+#[poise::command(prefix_command, rename = "ports-remove-user", aliases("close-port"))]
 pub async fn ports_remove_user(
     ctx: Context<'_>,
     name: Option<String>,
@@ -198,7 +198,7 @@ pub async fn ports_remove_user(
 }
 
 /// Revoke all ports granted to a user (admin).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ports-revoke")]
 pub async fn ports_revoke(
     ctx: Context<'_>,
     name: Option<String>,
@@ -269,7 +269,7 @@ pub async fn ports_revoke(
 }
 
 /// Recreate missing port devices (admin).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "repair-ports")]
 pub async fn repair_ports(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

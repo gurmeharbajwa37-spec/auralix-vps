@@ -6,7 +6,7 @@ use crate::security::rbac::Permission;
 use crate::ui;
 
 /// Pterodactyl module status.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ptero-status")]
 pub async fn ptero_status(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -24,7 +24,7 @@ pub async fn ptero_status(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// List Pterodactyl nodes.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ptero-nodes")]
 pub async fn ptero_nodes(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -84,7 +84,7 @@ pub async fn ptero_nodes(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// List Pterodactyl servers.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ptero-servers")]
 pub async fn ptero_servers(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -144,7 +144,7 @@ pub async fn ptero_servers(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Create a Pterodactyl server.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ptero-create")]
 pub async fn ptero_create(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

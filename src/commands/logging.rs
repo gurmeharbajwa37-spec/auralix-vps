@@ -23,7 +23,7 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
 }
 
 /// Set the audit log channel.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "log-channel")]
 pub async fn log_channel(
     ctx: Context<'_>,
     channel: Option<serenity::ChannelId>,
@@ -76,7 +76,7 @@ pub async fn log_channel(
 }
 
 /// Show lifecycle log for a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "log-vps")]
 pub async fn log_vps(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -124,7 +124,7 @@ pub async fn log_vps(ctx: Context<'_>, name: Option<String>) -> Result<(), Error
 }
 
 /// Show events for a node.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "log-node")]
 pub async fn log_node(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -158,7 +158,7 @@ pub async fn log_node(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
 }
 
 /// Show logging configuration.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "log-config")]
 pub async fn log_config(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -185,7 +185,7 @@ pub async fn log_config(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Show recent bot update entries.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "update-logs")]
 pub async fn update_logs(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -221,7 +221,7 @@ pub async fn update_logs(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Send a test entry to the log channel.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "logs-test")]
 pub async fn logs_test(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

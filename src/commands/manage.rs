@@ -28,7 +28,7 @@ use crate::vps::models::Vps;
 use crate::vps::{self, osimages, repo};
 
 /// Management entry point: `&manage [vps] [@user]`.
-#[poise::command(prefix_command, aliases("mng"))]
+#[poise::command(prefix_command, rename = "manage", aliases("mng"))]
 pub async fn manage(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -581,7 +581,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 .map(|image| image.label.clone())
                 .unwrap_or_else(|| vps_row.os.clone());
             let desc = format!(
-                "**This permanently erases all data on `{}`.**\n\nCurrent OS: **{os_label}** (`{}`)\n\nIf you confirm, you will choose a new OS to install fresh. Name, owner, resources and expiry stay the same. The root password is rotated and all snapshots are discarded.\n\nPress **Confirm reinstall** to continue, or **Deny** to cancel.",
+                "**This permanently erases all data on `{}`.**\n\nCurrent OS: **{os_label}** (`{}`)\n\nIf you confirm, you will choose a new OS to install fresh. Name, owner, resources and expiry stay the same. The root password is rotated and all previous data is discarded.\n\nPress **Confirm reinstall** to continue, or **Deny** to cancel.",
                 vps_row.name, vps_row.os
             );
             let card = ui::Card::new()
@@ -613,7 +613,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 .map(|image| image.label)
                 .unwrap_or_else(|| vps_row.os.clone());
             let mut desc = format!(
-                "Choose the OS to install on **{}**.\n\n**Note:** the current disk (**{current_label}**) will be erased and replaced with a fresh install of the OS you select. The root password will be rotated and snapshots discarded.",
+                "Choose the OS to install on **{}**.\n\n**Note:** the current disk (**{current_label}**) will be erased and replaced with a fresh install of the OS you select. The root password will be rotated.",
                 vps_row.name
             );
             if !is_kvm {
@@ -685,7 +685,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     )
                     .await;
                     let desc = format!(
-                        "**{}** now has a fresh **{}** (`{}`) install.\n\nAll previous data and snapshots were removed, and the root password was rotated. Press **SSH** to retrieve the new login credentials.",
+                        "**{}** now has a fresh **{}** (`{}`) install.\n\nAll previous data was removed, and the root password was rotated. Press **SSH** to retrieve the new login credentials.",
                         updated.name, image.label, image.key
                     );
                     let card = action_notice(
@@ -1139,10 +1139,6 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 .await
                 .map(|p| p.len())
                 .unwrap_or(0);
-            let snaps = vps::snapshot_list(&ctx.data.db, &ctx.data.runtimes, &live)
-                .await
-                .map(|s| s.len())
-                .unwrap_or(0);
             let expiry = match live.expires_at {
                 Some(exp) => ui::tokens::countdown(exp, now()),
                 None => "Never expires".into(),
@@ -1151,7 +1147,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             let dot = ui::tokens::status_dot(&live.status);
             let label = ui::tokens::status_label(&live.status);
             let mut desc = format!(
-                "{dot} **{label}**{}\n\n\u{1F5A5}\u{FE0F} `{}` \u{2022} \u{1F464} <@{}> \u{2022} Created <t:{}:R>\n\u{1F427} **{}** (`{}`)\n\u{1F9E0} **{}**\n\u{1F310} Node **{}** \u{2022} Runtime **{}**\n\u{23F3} Expiry: {expiry}\n\u{1F50C} Open ports: **{ports}** \u{2022} \u{1F4F8} Snapshots: **{snaps}**\n\u{1F49A} Health {} **{score}/100** ({})",
+                "{dot} **{label}**{}\n\n\u{1F5A5}\u{FE0F} `{}` \u{2022} \u{1F464} <@{}> \u{2022} Created <t:{}:R>\n\u{1F427} **{}** (`{}`)\n\u{1F9E0} **{}**\n\u{1F310} Node **{}** \u{2022} Runtime **{}**\n\u{23F3} Expiry: {expiry}\n\u{1F50C} Open ports: **{ports}**\n\u{1F49A} Health {} **{score}/100** ({})",
                 if missing { " \u{2022} \u{26A0} missing in runtime" } else { "" },
                 live.id,
                 live.owner_id,

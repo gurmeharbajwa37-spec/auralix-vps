@@ -12,12 +12,11 @@ use crate::errors::{AuralixError, Result};
 use crate::process::Output;
 use crate::security::secrets;
 
-use super::{PortMap, RuntimeInstance, SnapshotInfo, VmMetrics, VmRuntime, VmSpec};
+use super::{PortMap, RuntimeInstance, VmMetrics, VmRuntime, VmSpec};
 
 #[derive(Debug, Clone, Default)]
 struct MockState {
     instances: HashMap<String, RuntimeInstance>,
-    snapshots: HashMap<String, Vec<SnapshotInfo>>,
     ports: HashMap<String, Vec<PortMap>>,
     metrics: HashMap<String, VmMetrics>,
     passwords: HashMap<String, String>,
@@ -70,7 +69,6 @@ impl VmRuntime for MockRuntime {
             kvm: spec.kvm,
         };
         st.instances.insert(spec.name.clone(), inst.clone());
-        st.snapshots.insert(spec.name.clone(), Vec::new());
         st.ports.insert(spec.name.clone(), Vec::new());
         st.metrics.insert(
             spec.name.clone(),
@@ -89,7 +87,6 @@ impl VmRuntime for MockRuntime {
     async fn delete(&self, name: &str) -> Result<()> {
         let mut st = self.lock();
         st.instances.remove(name).ok_or_else(|| not_found(name))?;
-        st.snapshots.remove(name);
         st.ports.remove(name);
         st.metrics.remove(name);
         st.passwords.remove(name);
@@ -164,46 +161,8 @@ impl VmRuntime for MockRuntime {
             )));
         }
         st.instances.insert(new_name.to_string(), inst.clone());
-        st.snapshots.insert(new_name.to_string(), Vec::new());
         st.ports.insert(new_name.to_string(), Vec::new());
         Ok(inst)
-    }
-
-    async fn snapshot_create(&self, name: &str, snap: &str) -> Result<()> {
-        let mut st = self.lock();
-        st.instances.get(name).ok_or_else(|| not_found(name))?;
-        let list = st.snapshots.entry(name.to_string()).or_default();
-        if list.iter().any(|s| s.name == snap) {
-            return Err(AuralixError::validation(format!(
-                "snapshot '{snap}' already exists"
-            )));
-        }
-        list.push(SnapshotInfo {
-            name: snap.to_string(),
-            created_at: now(),
-            size_mb: 128,
-        });
-        Ok(())
-    }
-
-    async fn snapshot_list(&self, name: &str) -> Result<Vec<SnapshotInfo>> {
-        let st = self.lock();
-        st.instances.get(name).ok_or_else(|| not_found(name))?;
-        Ok(st.snapshots.get(name).cloned().unwrap_or_default())
-    }
-
-    async fn snapshot_delete(&self, name: &str, snap: &str) -> Result<()> {
-        let mut st = self.lock();
-        st.instances.get(name).ok_or_else(|| not_found(name))?;
-        let list = st.snapshots.entry(name.to_string()).or_default();
-        let before = list.len();
-        list.retain(|s| s.name != snap);
-        if list.len() == before {
-            return Err(AuralixError::not_found(format!(
-                "snapshot '{snap}' does not exist"
-            )));
-        }
-        Ok(())
     }
 
     async fn backup(&self, name: &str, target_dir: &str) -> Result<String> {
@@ -410,10 +369,6 @@ mod tests {
         assert_eq!(rt.info("web-1").await.unwrap().status, "suspended");
         rt.unsuspend("web-1").await.unwrap();
 
-        rt.snapshot_create("web-1", "snap1").await.unwrap();
-        assert_eq!(rt.snapshot_list("web-1").await.unwrap().len(), 1);
-        rt.snapshot_delete("web-1", "snap1").await.unwrap();
-
         rt.port_add("web-1", 8080, 80, "tcp").await.unwrap();
         assert!(rt.port_add("web-1", 8080, 80, "tcp").await.is_err());
         assert_eq!(rt.port_list("web-1").await.unwrap().len(), 1);
@@ -431,7 +386,6 @@ mod tests {
         let rt = MockRuntime::new();
         assert!(rt.info("nope").await.is_err());
         assert!(rt.delete("nope").await.is_err());
-        assert!(rt.snapshot_list("nope").await.is_err());
         assert!(rt.port_list("nope").await.is_err());
     }
 

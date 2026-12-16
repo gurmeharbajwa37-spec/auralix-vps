@@ -11,6 +11,7 @@ pub mod dm;
 pub mod events;
 pub mod interactions;
 pub mod invites;
+pub mod kvm;
 pub mod logging;
 pub mod manage;
 pub mod misc;
@@ -348,9 +349,6 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         vps::backup_vps(),
         vps::restore_vps(),
         vps::migrate_vps(),
-        vps::snapshot_create(),
-        vps::snapshot_list(),
-        vps::snapshot_delete(),
         vps::renew(),
         vps::os_list(),
         vps::list_all(),
@@ -398,6 +396,13 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         nodes::node_resource_health(),
         nodes::node_slot_add(),
         nodes::node_slot_remove(),
+        kvm::kvm_list(),
+        kvm::kvm_status(),
+        kvm::kvm_repair(),
+        kvm::kvm_selftest(),
+        kvm::kvm_cpu_check(),
+        kvm::kvm_qga_check(),
+        kvm::kvm_network_repair(),
         monitoring::dashboard(),
         monitoring::stats(),
         monitoring::serverstats(),
@@ -460,5 +465,44 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         ptero::ptero_nodes(),
         ptero::ptero_servers(),
         ptero::ptero_create(),
+        misc::runtime_info(),
+        misc::db_backup(),
+        misc::db_health(),
+        misc::self_check(),
+        misc::jobs(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_and_registered_commands_match() {
+        let commands = command_list();
+        for cmd in &commands {
+            let info = catalog::find(&cmd.name).unwrap_or_else(|| {
+                panic!("registered command '{}' missing from catalog", cmd.name)
+            });
+            assert_eq!(info.name, cmd.name.as_ref());
+            let mut expected = info.aliases.to_vec();
+            let mut actual: Vec<&str> = cmd.aliases.iter().map(|a| a.as_ref()).collect();
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(expected, actual, "alias mismatch for {}", cmd.name);
+            assert!(
+                !cmd.name.contains("snapshot")
+                    && !cmd.aliases.iter().any(|a| a.contains("snapshot")),
+                "snapshot command still registered: {}",
+                cmd.name
+            );
+        }
+        for info in catalog::COMMANDS {
+            assert!(
+                commands.iter().any(|c| c.name.as_ref() == info.name),
+                "catalog command '{}' has no registered handler",
+                info.name
+            );
+        }
+    }
 }

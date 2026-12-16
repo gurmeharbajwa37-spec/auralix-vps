@@ -54,17 +54,6 @@ pub struct RuntimeInstance {
     pub kvm: bool,
 }
 
-/// A snapshot entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SnapshotInfo {
-    /// Snapshot name.
-    pub name: String,
-    /// Creation timestamp (unix seconds).
-    pub created_at: i64,
-    /// Size in MiB when reported.
-    pub size_mb: u64,
-}
-
 /// A port forwarding mapping.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PortMap {
@@ -136,15 +125,6 @@ pub trait VmRuntime: Send + Sync {
 
     /// Clone an instance to a new name.
     async fn clone_vm(&self, src: &str, new_name: &str) -> Result<RuntimeInstance>;
-
-    /// Create a snapshot.
-    async fn snapshot_create(&self, name: &str, snap: &str) -> Result<()>;
-
-    /// List snapshots.
-    async fn snapshot_list(&self, name: &str) -> Result<Vec<SnapshotInfo>>;
-
-    /// Delete a snapshot.
-    async fn snapshot_delete(&self, name: &str, snap: &str) -> Result<()>;
 
     /// Export an instance archive; returns the archive path.
     async fn backup(&self, name: &str, target_dir: &str) -> Result<String>;

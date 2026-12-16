@@ -113,18 +113,6 @@ async fn full_vps_lifecycle_flow() {
     let after = vps::renew(&data.db, &row, 14).await.unwrap();
     assert!(after > before);
 
-    // 5. Snapshot flow.
-    vps::snapshot_create(&data.db, &data.runtimes, &row, "snap-1")
-        .await
-        .unwrap();
-    assert_eq!(
-        vps::snapshot_list(&data.db, &data.runtimes, &row)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-
     // 6. Password provisioning + redaction.
     let pw = auralix_vps::access::password::ensure_password(
         data.db.pool(),

@@ -49,7 +49,7 @@ fn findings_card(findings: &[ai::Finding], title: &str, brand: &str) -> ui::Card
 }
 
 /// AI diagnosis of one or all VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-check")]
 pub async fn ai_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -102,7 +102,7 @@ pub async fn ai_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
 }
 
 /// Apply AI-suggested fixes.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-fix")]
 pub async fn ai_fix(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -200,7 +200,7 @@ pub async fn ai_fix(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
 }
 
 /// Optimization suggestions for a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-optimize")]
 pub async fn ai_optimize(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -265,7 +265,7 @@ pub async fn ai_optimize(ctx: Context<'_>, name: Option<String>) -> Result<(), E
 }
 
 /// AI report for a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-vps")]
 pub async fn ai_vps(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -313,7 +313,7 @@ pub async fn ai_vps(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
 }
 
 /// AI fleet report.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-fleet")]
 pub async fn ai_fleet(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -370,7 +370,7 @@ pub async fn ai_fleet(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// AI subsystem status and config.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-status")]
 pub async fn ai_status(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -392,7 +392,7 @@ pub async fn ai_status(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Toggle the background recovery agent.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ai-agent")]
 pub async fn ai_agent(ctx: Context<'_>, state: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Owner).await? {
         return Ok(());

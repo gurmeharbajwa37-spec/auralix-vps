@@ -25,7 +25,7 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
 }
 
 /// Admin control panel card.
-#[poise::command(prefix_command, aliases("panel"))]
+#[poise::command(prefix_command, rename = "admin-panel", aliases("panel"))]
 pub async fn admin_panel(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -48,7 +48,7 @@ pub async fn admin_panel(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Grant bot admin.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "admin-add")]
 pub async fn admin_add(ctx: Context<'_>, user: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Owner).await? {
         return Ok(());
@@ -98,7 +98,7 @@ pub async fn admin_add(ctx: Context<'_>, user: Option<String>) -> Result<(), Err
 }
 
 /// Revoke bot admin.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "admin-remove")]
 pub async fn admin_remove(ctx: Context<'_>, user: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Owner).await? {
         return Ok(());
@@ -162,7 +162,7 @@ pub async fn admin_remove(ctx: Context<'_>, user: Option<String>) -> Result<(), 
 }
 
 /// List bot admins.
-#[poise::command(prefix_command, aliases("admins"))]
+#[poise::command(prefix_command, rename = "admin-list", aliases("admins"))]
 pub async fn admin_list(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -199,7 +199,7 @@ pub async fn admin_list(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Set per-user deploy policy.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "admin-vps-policy")]
 pub async fn admin_vps_policy(
     ctx: Context<'_>,
     user: Option<String>,
@@ -304,7 +304,7 @@ pub async fn admin_vps_policy(
 }
 
 /// Explain the permission model or show a user's role.
-#[poise::command(prefix_command, aliases("perms"))]
+#[poise::command(prefix_command, rename = "permissions", aliases("perms"))]
 pub async fn permissions(ctx: Context<'_>, user: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -348,7 +348,7 @@ pub async fn permissions(ctx: Context<'_>, user: Option<String>) -> Result<(), E
 }
 
 /// Re-sync role-based permissions (recomputes derived state).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "apply-permissions")]
 pub async fn apply_permissions(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Owner).await? {
         return Ok(());
@@ -386,7 +386,7 @@ pub async fn apply_permissions(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Set the bot presence status.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "set-status")]
 pub async fn set_status(ctx: Context<'_>) -> Result<(), Error> {
     let text = super::split_rest(&super::raw_args(&ctx)).1;
     if !check_permission(ctx, Permission::Admin).await? {
@@ -430,7 +430,7 @@ pub async fn set_status(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Set or show the message of the day.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "motd")]
 pub async fn motd(ctx: Context<'_>) -> Result<(), Error> {
     let text = super::split_rest(&super::raw_args(&ctx)).1;
     if !check_permission(ctx, Permission::Admin).await? {
@@ -485,7 +485,7 @@ pub async fn motd(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Toggle maintenance mode.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "maintenance")]
 pub async fn maintenance(
     ctx: Context<'_>,
     state: Option<String>,
@@ -572,7 +572,7 @@ pub async fn maintenance(
 }
 
 /// Toggle the free deploy switch (persisted).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "free-deploy")]
 pub async fn free_deploy(ctx: Context<'_>, state: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -642,7 +642,7 @@ pub async fn free_deploy(ctx: Context<'_>, state: Option<String>) -> Result<(), 
 }
 
 /// Post an announcement to the current channel.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "announce")]
 pub async fn announce(ctx: Context<'_>) -> Result<(), Error> {
     let text = super::split_rest(&super::raw_args(&ctx)).1;
     if !check_permission(ctx, Permission::Admin).await? {
@@ -689,7 +689,7 @@ pub async fn announce(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// DM all VPS owners (rate-safe).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "dm-mass")]
 pub async fn dm_mass(ctx: Context<'_>) -> Result<(), Error> {
     let text = super::split_rest(&super::raw_args(&ctx)).1;
     if !check_permission(ctx, Permission::Owner).await? {

@@ -21,7 +21,7 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
 }
 
 /// Add or list nodes.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node")]
 pub async fn node(
     ctx: Context<'_>,
     sub: Option<String>,
@@ -121,7 +121,7 @@ pub async fn node(
 }
 
 /// Probe a node now.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-check")]
 pub async fn node_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -169,7 +169,7 @@ pub async fn node_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Er
 }
 
 /// Health summary of all nodes.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-health")]
 pub async fn node_health(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -211,7 +211,7 @@ pub async fn node_health(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Slot usage per node.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-capacity")]
 pub async fn node_capacity(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -253,7 +253,7 @@ pub async fn node_capacity(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// What a node supports.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-capabilities")]
 pub async fn node_capabilities(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -313,7 +313,7 @@ pub async fn node_capabilities(ctx: Context<'_>, name: Option<String>) -> Result
 }
 
 /// Recent node events.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-logs")]
 pub async fn node_logs(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -347,7 +347,7 @@ pub async fn node_logs(ctx: Context<'_>, name: Option<String>) -> Result<(), Err
 }
 
 /// CPU/RAM/disk pressure per node (fleet averages).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-resource-health")]
 pub async fn node_resource_health(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -393,7 +393,7 @@ pub async fn node_resource_health(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Increase node capacity.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-slot-add")]
 pub async fn node_slot_add(
     ctx: Context<'_>,
     name: Option<String>,
@@ -403,7 +403,7 @@ pub async fn node_slot_add(
 }
 
 /// Decrease node capacity.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "node-slot-remove")]
 pub async fn node_slot_remove(
     ctx: Context<'_>,
     name: Option<String>,

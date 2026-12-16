@@ -50,14 +50,11 @@ pub fn vps_action_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
                 .label("\u{1F501} Restart")
                 .style(serenity::ButtonStyle::Primary),
         ]),
-        serenity::CreateActionRow::Buttons(vec![
-            serenity::CreateButton::new(format!("aur:vps:manage:{vps_id}"))
-                .label("\u{2699}\u{FE0F} Manage")
-                .style(serenity::ButtonStyle::Secondary),
-            serenity::CreateButton::new(format!("aur:vps:snapshot:{vps_id}"))
-                .label("\u{1F4F8} Snapshot")
-                .style(serenity::ButtonStyle::Secondary),
-        ]),
+        serenity::CreateActionRow::Buttons(vec![serenity::CreateButton::new(format!(
+            "aur:vps:manage:{vps_id}"
+        ))
+        .label("\u{2699}\u{FE0F} Manage")
+        .style(serenity::ButtonStyle::Secondary)]),
     ]
 }
 
@@ -334,12 +331,26 @@ pub fn manage_pinggy_select(vps_id: &str, ports: &[(u16, String)]) -> serenity::
     )
 }
 
-/// Select menu for help categories.
-pub fn help_select(categories: &[String]) -> serenity::CreateActionRow {
+/// Discord select option descriptions are limited to 100 characters.
+fn truncate_option(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// Select menu for help categories: entries are `(key, display name, count)`.
+pub fn help_select(categories: &[(String, String, usize)]) -> serenity::CreateActionRow {
     let options: Vec<serenity::CreateSelectMenuOption> = categories
         .iter()
         .take(25)
-        .map(|c| serenity::CreateSelectMenuOption::new(c.clone(), c.clone()))
+        .map(|(key, name, count)| {
+            let label = truncate_option(&format!("{name} \u{2022} {count} commands"), 100);
+            let description = truncate_option(&format!("Browse the {name} category"), 100);
+            serenity::CreateSelectMenuOption::new(label, key.clone()).description(description)
+        })
         .collect();
     serenity::CreateActionRow::SelectMenu(
         serenity::CreateSelectMenu::new(
@@ -348,6 +359,64 @@ pub fn help_select(categories: &[String]) -> serenity::CreateActionRow {
         )
         .placeholder("Jump to a category"),
     )
+}
+
+/// Select menu for commands shown on a help card: `(name, description)`.
+pub fn help_command_select(commands: &[(String, String)]) -> serenity::CreateActionRow {
+    let options: Vec<serenity::CreateSelectMenuOption> = commands
+        .iter()
+        .take(25)
+        .map(|(name, description)| {
+            serenity::CreateSelectMenuOption::new(truncate_option(name, 100), name.clone())
+                .description(truncate_option(description, 100))
+        })
+        .collect();
+    serenity::CreateActionRow::SelectMenu(
+        serenity::CreateSelectMenu::new(
+            "aur:help:command",
+            serenity::CreateSelectMenuKind::String { options },
+        )
+        .placeholder("View a command in detail"),
+    )
+}
+
+/// Prev / Home / Next navigation row for help pages (at most three buttons).
+pub fn help_nav_row(
+    prev_id: &str,
+    prev_disabled: bool,
+    home_id: &str,
+    home_disabled: bool,
+    next_id: &str,
+    next_disabled: bool,
+) -> serenity::CreateActionRow {
+    let prev = serenity::CreateButton::new(prev_id)
+        .label("\u{25C0} Prev")
+        .style(serenity::ButtonStyle::Secondary)
+        .disabled(prev_disabled);
+    let home = serenity::CreateButton::new(home_id)
+        .label("\u{1F3E0} Help home")
+        .style(serenity::ButtonStyle::Primary)
+        .disabled(home_disabled);
+    let next = serenity::CreateButton::new(next_id)
+        .label("Next \u{25B6}")
+        .style(serenity::ButtonStyle::Secondary)
+        .disabled(next_disabled);
+    serenity::CreateActionRow::Buttons(vec![prev, home, next])
+}
+
+/// Back/Home row shown on command and search cards. When `back_id` equals
+/// `home_id` only the single home button is rendered.
+pub fn help_back_row(back_id: &str, back_label: &str, home_id: &str) -> serenity::CreateActionRow {
+    let home = serenity::CreateButton::new(home_id)
+        .label("\u{1F3E0} All categories")
+        .style(serenity::ButtonStyle::Secondary);
+    if back_id == home_id {
+        return serenity::CreateActionRow::Buttons(vec![home]);
+    }
+    let back = serenity::CreateButton::new(back_id)
+        .label(truncate_option(back_label, 80))
+        .style(serenity::ButtonStyle::Primary);
+    serenity::CreateActionRow::Buttons(vec![back, home])
 }
 
 #[cfg(test)]
@@ -426,9 +495,11 @@ mod tests {
         let rows = vps_action_rows("vps-abc");
         assert_eq!(rows.len(), 2);
         let json = serde_json::to_string(&rows).expect("json");
-        for label in ["Start", "Stop", "Restart", "Manage", "Snapshot"] {
+        for label in ["Start", "Stop", "Restart", "Manage"] {
             assert!(json.contains(label), "missing button {label}");
         }
+        assert!(!json.contains("snapshot"), "{json}");
+        assert!(!json.contains("Snapshot"), "{json}");
     }
 
     #[test]

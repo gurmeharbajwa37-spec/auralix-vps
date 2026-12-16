@@ -23,7 +23,7 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
 }
 
 /// Admin: extend expiry of any VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "renew-vps")]
 pub async fn renew_vps(
     ctx: Context<'_>,
     name: Option<String>,
@@ -94,7 +94,7 @@ pub async fn renew_vps(
 }
 
 /// Admin: set an exact expiry (days from now or YYYY-MM-DD).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "setexpire")]
 pub async fn setexpire(
     ctx: Context<'_>,
     name: Option<String>,
@@ -183,7 +183,7 @@ pub async fn setexpire(
 }
 
 /// Admin: make a VPS permanent.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "removeexpire")]
 pub async fn removeexpire(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -236,7 +236,7 @@ pub async fn removeexpire(ctx: Context<'_>, name: Option<String>) -> Result<(), 
 }
 
 /// Admin: extend expiry by days.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "extendexpire")]
 pub async fn extendexpire(
     ctx: Context<'_>,
     name: Option<String>,
@@ -306,7 +306,7 @@ async fn renew_vps_inner(
 }
 
 /// Admin: suspend a VPS with a reason.
-#[poise::command(prefix_command, aliases("suspend"))]
+#[poise::command(prefix_command, rename = "suspend-vps", aliases("suspend"))]
 pub async fn suspend_vps(
     ctx: Context<'_>,
     name: Option<String>,
@@ -390,7 +390,7 @@ pub async fn suspend_vps(
 }
 
 /// Admin: resume a suspended VPS.
-#[poise::command(prefix_command, aliases("unsuspend"))]
+#[poise::command(prefix_command, rename = "unsuspend-vps", aliases("unsuspend"))]
 pub async fn unsuspend_vps(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -468,7 +468,7 @@ pub async fn unsuspend_vps(ctx: Context<'_>, name: Option<String>) -> Result<(),
 }
 
 /// Admin: suspension history.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "suspension-logs")]
 pub async fn suspension_logs(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -521,7 +521,7 @@ pub async fn suspension_logs(ctx: Context<'_>, name: Option<String>) -> Result<(
 }
 
 /// Owner: stop every running VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "stop-vps-all")]
 pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Owner).await? {
         return Ok(());
@@ -599,7 +599,7 @@ pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(
 }
 
 /// Admin: delete expired VPS instances (confirm required).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "purge-inactive")]
 pub async fn purge_inactive(ctx: Context<'_>, confirm: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -679,7 +679,7 @@ pub async fn purge_inactive(ctx: Context<'_>, confirm: Option<String>) -> Result
 }
 
 /// Admin: stop orphaned runtime instances with no DB row.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "cleanup-safe")]
 pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -779,7 +779,7 @@ pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Admin: take ownership of a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "claim")]
 pub async fn claim(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

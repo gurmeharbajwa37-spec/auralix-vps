@@ -9,7 +9,12 @@ use crate::security::rbac::Permission;
 use crate::ui;
 
 /// Show categorized help or details for one command.
-#[poise::command(prefix_command, track_edits)]
+#[poise::command(
+    prefix_command,
+    track_edits,
+    rename = "help",
+    aliases("h", "commands-help")
+)]
 pub async fn help(
     ctx: Context<'_>,
     #[description = "Command or category name"] query: Option<String>,
@@ -23,8 +28,8 @@ pub async fn help(
         Some(q) => {
             if let Some(cmd) = catalog::find(q) {
                 ui::help::help_command(&data.config.brand, &prefix, cmd)
-            } else if catalog::CATEGORIES.iter().any(|(k, _)| *k == q) {
-                ui::help::help_category(&data.config.brand, &prefix, q)
+            } else if let Some(key) = catalog::category_key(q) {
+                ui::help::help_category(&data.config.brand, &prefix, key, 0)
             } else {
                 let results: Vec<&catalog::CommandInfo> = catalog::COMMANDS
                     .iter()
@@ -46,7 +51,7 @@ pub async fn help(
 }
 
 /// Compact cheat-sheet of the most used commands.
-#[poise::command(prefix_command, aliases("qh"))]
+#[poise::command(prefix_command, rename = "quickhelp", aliases("qh"))]
 pub async fn quickhelp(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -58,7 +63,7 @@ pub async fn quickhelp(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// List all commands, optionally filtered by category.
-#[poise::command(prefix_command, aliases("cmds"))]
+#[poise::command(prefix_command, rename = "commands", aliases("cmds"))]
 pub async fn commands(
     ctx: Context<'_>,
     #[description = "Category filter"] category: Option<String>,
@@ -68,11 +73,9 @@ pub async fn commands(
     }
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
-    let card = match category.as_deref().map(str::to_ascii_lowercase) {
-        Some(cat) if catalog::CATEGORIES.iter().any(|(k, _)| *k == cat) => {
-            ui::help::help_category(&data.config.brand, &prefix, &cat)
-        }
-        _ => {
+    let card = match category.as_deref().and_then(catalog::category_key) {
+        Some(cat) => ui::help::help_category(&data.config.brand, &prefix, cat, 0),
+        None => {
             let desc = catalog::CATEGORIES
                 .iter()
                 .map(|(k, n)| {
@@ -99,7 +102,7 @@ pub async fn commands(
 }
 
 /// Measure bot latency.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ping")]
 pub async fn ping(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -129,7 +132,7 @@ pub async fn ping(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// About this bot.
-#[poise::command(prefix_command, aliases("info-bot"))]
+#[poise::command(prefix_command, rename = "about", aliases("info-bot"))]
 pub async fn about(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -166,7 +169,7 @@ persistent job queue, RBAC and DM-only secret delivery.\n\n\
 }
 
 /// Bot and fleet status.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "status")]
 pub async fn status(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -184,7 +187,7 @@ pub async fn status(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Show user info card.
-#[poise::command(prefix_command, aliases("whois"))]
+#[poise::command(prefix_command, rename = "userinfo", aliases("whois"))]
 pub async fn userinfo(
     ctx: Context<'_>,
     #[description = "Target user"] user: Option<serenity::User>,
@@ -209,5 +212,154 @@ pub async fn userinfo(
         ui::info("userinfo", &data.config.brand, "User info", &desc),
     )
     .await?;
+    Ok(())
+}
+
+/// Show the active runtime backend and registered nodes.
+#[poise::command(prefix_command, rename = "runtime-info")]
+pub async fn runtime_info(ctx: Context<'_>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let nodes = data.runtimes.node_kinds();
+    let node_lines = if nodes.is_empty() {
+        "No runtimes registered.".to_string()
+    } else {
+        nodes
+            .iter()
+            .map(|(name, kind)| format!("**{name}** \u{2014} {}", kind.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let desc = format!(
+        "Active backend: **{}**\nRegistered runtimes:\n{node_lines}",
+        data.runtimes.local_kind().as_str()
+    );
+    super::send_card(
+        ctx,
+        ui::info("status", &data.config.brand, "Runtime info", &desc),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Backup the SQLite database into data/backups.
+#[poise::command(prefix_command, rename = "db-backup")]
+pub async fn db_backup(ctx: Context<'_>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Owner).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let card = match crate::tasks::backup_database(data).await {
+        Ok(path) => {
+            crate::security::audit::record(
+                &data.db,
+                ctx.author().id.get(),
+                ctx.guild_id().map(|g| g.get()),
+                "db-backup",
+                "database",
+                "ok",
+                "",
+            )
+            .await;
+            ui::success(
+                "status",
+                &data.config.brand,
+                "Database backup complete",
+                &format!("Saved to `{path}`."),
+            )
+        }
+        Err(e) => ui::error(
+            "status",
+            &data.config.brand,
+            &e.to_string(),
+            "Check disk space and the configured database path.",
+            "AUR-E-DB",
+        ),
+    };
+    super::send_card(ctx, card).await?;
+    Ok(())
+}
+
+/// Database health report.
+#[poise::command(prefix_command, rename = "db-health")]
+pub async fn db_health(ctx: Context<'_>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let h = data.db.health().await?;
+    let desc = format!(
+        "Ping: **{}**\nVPS rows: {}\nJob backlog: {}\nWAL mode: **{}**\nSize hint: {}",
+        if h.ping_ok { "ok" } else { "failed" },
+        h.vps_count,
+        h.job_backlog,
+        if h.wal_mode { "on" } else { "off" },
+        ui::tokens::human_bytes(h.size_hint)
+    );
+    super::send_card(
+        ctx,
+        ui::info("status", &data.config.brand, "Database health", &desc),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Run the startup self-check now.
+#[poise::command(prefix_command, rename = "self-check", aliases("check"))]
+pub async fn self_check(ctx: Context<'_>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let report = crate::selfcheck::run(data).await;
+    let lines = report
+        .checks
+        .iter()
+        .map(|c| {
+            let icon = match c.status.as_str() {
+                "ok" => "\u{2705}",
+                "warn" => "\u{26A0}\u{FE0F}",
+                _ => "\u{274C}",
+            };
+            format!("{icon} **{}** \u{2014} {}", c.name, c.detail)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let title = format!("Self-check \u{2022} {}", report.summary());
+    super::send_card(ctx, ui::info("status", &data.config.brand, &title, &lines)).await?;
+    Ok(())
+}
+
+/// Show the persistent job queue.
+#[poise::command(prefix_command, rename = "jobs", aliases("queue"))]
+pub async fn jobs(ctx: Context<'_>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let jobs = crate::vps::jobs::recent(data.db.pool(), 15).await?;
+    let card = if jobs.is_empty() {
+        ui::info(
+            "status",
+            &data.config.brand,
+            "Job queue",
+            "No jobs recorded. Deploy something with `&create`.",
+        )
+    } else {
+        let lines = jobs
+            .iter()
+            .map(|j| {
+                format!(
+                    "`#{}` **{}** \u{2022} {} \u{2022} attempts {} \u{2022} {}",
+                    j.id, j.kind, j.status, j.attempts, j.progress
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui::info("status", &data.config.brand, "Job queue", &lines)
+    };
+    super::send_card(ctx, card).await?;
     Ok(())
 }

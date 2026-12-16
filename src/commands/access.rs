@@ -34,7 +34,7 @@ async fn load_vps(
 }
 
 /// SSH connection details (delivered by DM).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ssh")]
 pub async fn ssh_cmd(
     ctx: Context<'_>,
     #[description = "VPS name"] name: Option<String>,
@@ -391,7 +391,7 @@ pub(crate) async fn open_tunnel(
 }
 
 /// SSH service status and port.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "ssh-status")]
 pub async fn ssh_status(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -431,7 +431,7 @@ pub async fn ssh_status(ctx: Context<'_>, name: Option<String>) -> Result<(), Er
 }
 
 /// View the VPS password (delivered by DM).
-#[poise::command(prefix_command, aliases("passwd"))]
+#[poise::command(prefix_command, rename = "password", aliases("passwd"))]
 pub async fn password_cmd(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -471,7 +471,7 @@ pub async fn password_cmd(ctx: Context<'_>, name: Option<String>) -> Result<(), 
 }
 
 /// Generate a new password (delivered by DM).
-#[poise::command(prefix_command, aliases("rotate"))]
+#[poise::command(prefix_command, rename = "password-rotate", aliases("rotate"))]
 pub async fn password_rotate(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -531,7 +531,7 @@ pub async fn password_rotate(ctx: Context<'_>, name: Option<String>) -> Result<(
 }
 
 /// Install an SSH public key (key is deleted from the channel when possible).
-#[poise::command(prefix_command, aliases("add-key"))]
+#[poise::command(prefix_command, rename = "ssh-add-key", aliases("add-key"))]
 pub async fn ssh_add_key(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -602,7 +602,7 @@ pub async fn ssh_add_key(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// List installed SSH keys.
-#[poise::command(prefix_command, aliases("keys"))]
+#[poise::command(prefix_command, rename = "ssh-keys", aliases("keys"))]
 pub async fn ssh_keys(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -658,7 +658,7 @@ pub async fn ssh_keys(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
 }
 
 /// Remove an SSH key by fingerprint.
-#[poise::command(prefix_command, aliases("remove-key"))]
+#[poise::command(prefix_command, rename = "ssh-remove-key", aliases("remove-key"))]
 pub async fn ssh_remove_key(
     ctx: Context<'_>,
     name: Option<String>,
@@ -732,7 +732,7 @@ pub async fn ssh_remove_key(
 }
 
 /// Create a web terminal link (token delivered by DM).
-#[poise::command(prefix_command, aliases("web-terminal"))]
+#[poise::command(prefix_command, rename = "terminal", aliases("web-terminal"))]
 pub async fn terminal(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -774,7 +774,7 @@ pub async fn terminal(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
 }
 
 /// Share a terminal session with another user.
-#[poise::command(prefix_command, aliases("shareterm"))]
+#[poise::command(prefix_command, rename = "share-terminal", aliases("shareterm"))]
 pub async fn share_terminal(
     ctx: Context<'_>,
     name: Option<String>,
@@ -961,7 +961,7 @@ pub async fn share_terminal(
 }
 
 /// Grant full VPS access to a user.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "share-user")]
 pub async fn share_user(
     ctx: Context<'_>,
     name: Option<String>,
@@ -971,7 +971,7 @@ pub async fn share_user(
 }
 
 /// Revoke a user's shared access.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "share-ruser")]
 pub async fn share_ruser(
     ctx: Context<'_>,
     name: Option<String>,
@@ -1075,7 +1075,7 @@ async fn share_toggle(
 }
 
 /// Manage the VPS whitelist.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "whitelist")]
 pub async fn whitelist(
     ctx: Context<'_>,
     name: Option<String>,
@@ -1150,7 +1150,7 @@ pub async fn whitelist(
 /// (`AURALIX_PUBLIC_HOST`) the address is direct and permanent; otherwise
 /// a free Pinggy tunnel is opened. The address is a secret and is only
 /// delivered by DM.
-#[poise::command(prefix_command, aliases("tunnel"))]
+#[poise::command(prefix_command, rename = "pinggy", aliases("tunnel"))]
 pub async fn pinggy(
     ctx: Context<'_>,
     name: Option<String>,
@@ -1361,7 +1361,11 @@ pub async fn pinggy(
 
 /// Restart the tunnel (fresh Pinggy address, or the same stable direct
 /// address, delivered by DM).
-#[poise::command(prefix_command, aliases("reconnect-tunnel"))]
+#[poise::command(
+    prefix_command,
+    rename = "reconnect-pinggy",
+    aliases("reconnect-tunnel")
+)]
 pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -1506,7 +1510,7 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
 }
 
 /// Show tunnel status for a VPS.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "tunnel-status")]
 pub async fn tunnel_status(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::VpsUser).await? {
         return Ok(());
@@ -1583,7 +1587,7 @@ pub async fn tunnel_status(ctx: Context<'_>, name: Option<String>) -> Result<(),
 }
 
 /// Cloudflared integration status.
-#[poise::command(prefix_command, aliases("cf-status"))]
+#[poise::command(prefix_command, rename = "cloudflare-status", aliases("cf-status"))]
 pub async fn cloudflare_status(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -1608,7 +1612,7 @@ pub async fn cloudflare_status(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Attempt to repair cloudflared.
-#[poise::command(prefix_command, aliases("cf-fix"))]
+#[poise::command(prefix_command, rename = "cloudflare-fix", aliases("cf-fix"))]
 pub async fn cloudflare_fix(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

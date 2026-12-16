@@ -7,7 +7,7 @@ use crate::security::validation;
 use crate::ui;
 
 /// Show the current prefix.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "prefix")]
 pub async fn prefix(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -27,7 +27,7 @@ pub async fn prefix(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Change the per-guild prefix (admins only).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "set-prefix")]
 pub async fn set_prefix(
     ctx: Context<'_>,
     #[description = "New prefix"] new_prefix: Option<String>,

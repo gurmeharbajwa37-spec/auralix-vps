@@ -1,4 +1,9 @@
 //! Help system: categorized overview, per-command details and search.
+//!
+//! Every control emitted here is handled by `commands::interactions::help_jump`:
+//! category select (`aur:help:select`), command select (`aur:help:command`),
+//! navigation buttons (`aur:help:home:<page>`, `aur:help:cat:<key>:<page>`,
+//! `aur:help:cmd:<name>`).
 
 use poise::serenity_prelude as serenity;
 
@@ -7,16 +12,61 @@ use super::components;
 use super::tokens;
 use crate::commands::catalog::{self, CommandInfo};
 
+const CATEGORIES_PER_PAGE: usize = 5;
+const COMMANDS_PER_PAGE: usize = 10;
+
+fn category_options() -> Vec<(String, String, usize)> {
+    catalog::CATEGORIES
+        .iter()
+        .map(|(key, name)| {
+            (
+                (*key).to_string(),
+                (*name).to_string(),
+                catalog::by_category(key).len(),
+            )
+        })
+        .collect()
+}
+
 /// Category overview card for one page.
 pub fn help_overview(brand: &str, prefix: &str, page: usize) -> Card {
-    let cats: Vec<&(&str, &str)> = catalog::CATEGORIES.iter().collect();
-    let mut desc = String::from("Run `&help <command>` for details.\n\n");
-    for (key, name) in &cats {
-        let count = catalog::by_category(key).len();
-        desc.push_str(&format!("**{name}** \u{2022} {count} commands\n"));
+    let total_pages = components::page_count(catalog::CATEGORIES.len(), CATEGORIES_PER_PAGE);
+    let page = page.min(total_pages - 1);
+    let start = page * CATEGORIES_PER_PAGE;
+    let end = (start + CATEGORIES_PER_PAGE).min(catalog::CATEGORIES.len());
+    let mut desc = format!(
+        "Browse a category below, or run `{prefix}help <command>` for details on one command.\n\n"
+    );
+    for (key, name) in &catalog::CATEGORIES[start..end] {
+        let cmds = catalog::by_category(key);
+        let samples = cmds
+            .iter()
+            .take(4)
+            .map(|c| format!("`{prefix}{}`", c.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        desc.push_str(&format!(
+            "**{name}** \u{2022} {} commands\n{samples}\n\n",
+            cmds.len()
+        ));
     }
-    desc.push_str(&format!("\nCurrent prefix: `{prefix}`"));
-    let total_pages = components::page_count(cats.len(), 5);
+    desc.push_str(&format!(
+        "Page **{}/{}** \u{2022} {} commands in {} categories\nCurrent prefix: `{prefix}`",
+        page + 1,
+        total_pages,
+        catalog::COMMANDS.len(),
+        catalog::CATEGORIES.len()
+    ));
+    let prev_id = format!("aur:help:home:{}", page.saturating_sub(1));
+    let next_id = format!("aur:help:home:{}", (page + 1).min(total_pages - 1));
+    let nav = components::help_nav_row(
+        &prev_id,
+        page == 0,
+        "aur:help:home:0",
+        page == 0,
+        &next_id,
+        page + 1 >= total_pages,
+    );
     Card::new()
         .embed(|_e| {
             base_embed(
@@ -27,32 +77,73 @@ pub fn help_overview(brand: &str, prefix: &str, page: usize) -> Card {
                 brand,
             )
         })
-        .components(vec![
-            components::help_select(
-                &cats
-                    .iter()
-                    .map(|(_, name)| name.to_string())
-                    .collect::<Vec<_>>(),
-            ),
-            components::pagination_row("help", page.min(total_pages - 1), total_pages),
-        ])
+        .components(vec![components::help_select(&category_options()), nav])
 }
 
-/// Category detail card.
-pub fn help_category(brand: &str, prefix: &str, category: &str) -> Card {
-    let cmds = catalog::by_category(category);
-    let name = catalog::category_name(category);
-    let mut desc = String::new();
-    for c in &cmds {
-        desc.push_str(&format!(
-            "`{prefix}{}` \u{2014} {}\n",
-            c.name, c.description
+/// Category detail card for one page of commands.
+pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize) -> Card {
+    let key = catalog::category_key(category).unwrap_or(category);
+    let cmds = catalog::by_category(key);
+    let name = catalog::category_name(key);
+    let total_pages = components::page_count(cmds.len(), COMMANDS_PER_PAGE);
+    let page = page.min(total_pages - 1);
+    let start = page * COMMANDS_PER_PAGE;
+    let end = (start + COMMANDS_PER_PAGE).min(cmds.len());
+    let slice = if cmds.is_empty() {
+        &cmds[..]
+    } else {
+        &cmds[start..end]
+    };
+    let mut desc = if cmds.is_empty() {
+        "No commands in this category yet.".to_string()
+    } else {
+        let mut out = format!("**{} commands** in this category.\n\n", cmds.len());
+        for c in slice {
+            out.push_str(&format!(
+                "`{prefix}{}` \u{2014} {}\n",
+                c.name, c.description
+            ));
+        }
+        out.push_str(&format!(
+            "\nPage **{}/{}** \u{2022} pick a command below for usage, aliases and examples.",
+            page + 1,
+            total_pages
         ));
-    }
+        out
+    };
     if desc.is_empty() {
-        desc = "No commands in this category.".into();
+        desc = "No commands in this category yet.".into();
     }
-    Card::new().embed(|_e| base_embed(name, desc, tokens::INFO, "help", brand))
+    let mut rows = Vec::new();
+    if !slice.is_empty() {
+        let options: Vec<(String, String)> = slice
+            .iter()
+            .map(|c| (c.name.to_string(), c.description.to_string()))
+            .collect();
+        rows.push(components::help_command_select(&options));
+    }
+    rows.push(components::help_select(&category_options()));
+    let prev_id = format!("aur:help:cat:{key}:{}", page.saturating_sub(1));
+    let next_id = format!("aur:help:cat:{key}:{}", (page + 1).min(total_pages - 1));
+    rows.push(components::help_nav_row(
+        &prev_id,
+        page == 0,
+        "aur:help:home:0",
+        false,
+        &next_id,
+        page + 1 >= total_pages,
+    ));
+    Card::new()
+        .embed(|_e| {
+            base_embed(
+                format!("{name} \u{2022} Help"),
+                desc,
+                tokens::INFO,
+                "help",
+                brand,
+            )
+        })
+        .components(rows)
 }
 
 /// Single command detail card: usage, aliases, permission, example.
@@ -66,48 +157,94 @@ pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo) -> Card {
         .map(|a| format!("`{prefix}{a}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    Card::new().embed(|_e| {
-        base_embed(
-            format!("{prefix}{}", cmd.name),
-            cmd.description,
-            tokens::ACCENT,
-            "help",
-            brand,
-        )
-        .field("Usage", format!("`{prefix}{}`", cmd.usage), false)
-        .field("Example", format!("`{prefix}{}`", cmd.example), true)
-        .field("Aliases", aliases, true)
-        .field(
-            "Required role",
-            cmd.permission.min_role().as_str().to_string(),
-            true,
-        )
-    })
+    let back_id = format!("aur:help:cat:{}:0", cmd.category);
+    let back_label = format!(
+        "\u{21A9}\u{FE0F} Back to {}",
+        catalog::category_name(cmd.category)
+    );
+    Card::new()
+        .embed(|_e| {
+            base_embed(
+                format!("{prefix}{}", cmd.name),
+                cmd.description,
+                tokens::ACCENT,
+                "help",
+                brand,
+            )
+            .field("Usage", format!("`{prefix}{}`", cmd.usage), false)
+            .field("Example", format!("`{prefix}{}`", cmd.example), true)
+            .field("Aliases", aliases, true)
+            .field(
+                "Required role",
+                cmd.permission.min_role().as_str().to_string(),
+                true,
+            )
+        })
+        .components(vec![
+            components::help_select(&category_options()),
+            components::help_back_row(&back_id, &back_label, "aur:help:home:0"),
+        ])
 }
 
 /// Help search results.
 pub fn help_search(brand: &str, prefix: &str, query: &str, results: &[&CommandInfo]) -> Card {
+    let suggestion = if results.is_empty() {
+        catalog::suggest(query, 3)
+    } else {
+        None
+    };
     let desc = if results.is_empty() {
-        match catalog::suggest(query, 3) {
+        match suggestion {
             Some(c) => format!("No match for `{query}`. Did you mean `{prefix}{}`?", c.name),
-            None => format!("No commands match `{query}`. Try `{prefix}commands`."),
+            None => {
+                format!("No commands match `{query}`. Try `{prefix}help` to browse all commands.")
+            }
         }
     } else {
-        results
-            .iter()
-            .map(|c| format!("`{prefix}{}` \u{2014} {}", c.name, c.description))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut out = format!("Found **{}** command(s) for `{query}`:\n\n", results.len());
+        for c in results {
+            out.push_str(&format!(
+                "`{prefix}{}` \u{2014} {}\n",
+                c.name, c.description
+            ));
+        }
+        out.push_str("\nPick a command below for usage, aliases and examples.");
+        out
     };
-    Card::new().embed(|_e| {
-        base_embed(
-            format!("Search: {query}"),
-            desc,
-            tokens::INFO,
-            "help",
-            brand,
-        )
-    })
+    let mut rows = Vec::new();
+    if !results.is_empty() {
+        let options: Vec<(String, String)> = results
+            .iter()
+            .map(|c| (c.name.to_string(), c.description.to_string()))
+            .collect();
+        rows.push(components::help_command_select(&options));
+    }
+    if let Some(c) = suggestion {
+        let cmd_id = format!("aur:help:cmd:{}", c.name);
+        let label = format!("Open {prefix}{}", c.name);
+        rows.push(components::help_back_row(
+            &cmd_id,
+            &label,
+            "aur:help:home:0",
+        ));
+    } else {
+        rows.push(components::help_back_row(
+            "aur:help:home:0",
+            "\u{1F3E0} All categories",
+            "aur:help:home:0",
+        ));
+    }
+    Card::new()
+        .embed(|_e| {
+            base_embed(
+                format!("Search: {query}"),
+                desc,
+                tokens::INFO,
+                "help",
+                brand,
+            )
+        })
+        .components(rows)
 }
 
 /// Quick help card: the essential commands.
@@ -124,8 +261,8 @@ pub fn quick_help(brand: &str, prefix: &str) -> Card {
     Card::new()
         .embed(|_e| base_embed("Quick help", desc, tokens::INFO, "help", brand))
         .components(vec![serenity::CreateActionRow::Buttons(vec![
-            serenity::CreateButton::new("aur:help:cat:general")
-                .label("Full help")
+            serenity::CreateButton::new("aur:help:home:0")
+                .label("\u{1F4D6} Full help")
                 .style(serenity::ButtonStyle::Primary),
         ])])
 }
@@ -134,28 +271,124 @@ pub fn quick_help(brand: &str, prefix: &str) -> Card {
 mod tests {
     use super::*;
 
+    fn components_json(card: &Card) -> String {
+        serde_json::to_string(&card.components).expect("components json")
+    }
+
     #[test]
-    fn overview_renders() {
+    fn overview_renders_select_and_working_pager() {
         let card = help_overview("Auralix VPS", "&", 0);
         assert!(card.embed.is_some());
-        assert!(!card.components.is_empty());
+        assert_eq!(card.components.len(), 2);
+        let json = components_json(&card);
+        assert!(json.contains("aur:help:select"), "{json}");
+        // Select option values are category keys, not labels.
+        assert!(json.contains("\"value\":\"vps\""), "{json}");
+        // Page 0: prev/home disabled, next targets page 1.
+        assert!(json.contains("\"custom_id\":\"aur:help:home:1\""), "{json}");
+        let value: serde_json::Value = serde_json::to_value(&card.components).expect("json");
+        let rows = value.as_array().expect("rows");
+        let buttons = rows[1]["components"].as_array().expect("buttons");
+        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons[0]["disabled"], true);
+        assert_eq!(buttons[2]["disabled"], false);
     }
 
     #[test]
-    fn category_and_command_render() {
-        let cat = help_category("brand", "&", "vps");
+    fn overview_paginates_categories() {
+        let p0 = help_overview("brand", "&", 0);
+        let p1 = help_overview("brand", "&", 1);
+        let p2 = help_overview("brand", "&", 99);
+        let j0 = components_json(&p0);
+        assert!(j0.contains("\"custom_id\":\"aur:help:home:1\""), "{j0}");
+        assert!(!j0.contains("\"custom_id\":\"aur:help:home:2\""), "{j0}");
+        let j1 = components_json(&p1);
+        assert!(j1.contains("\"custom_id\":\"aur:help:home:0\""), "{j1}");
+        assert!(j1.contains("\"custom_id\":\"aur:help:home:2\""), "{j1}");
+        let j2 = components_json(&p2);
+        assert!(j2.contains("\"custom_id\":\"aur:help:home:1\""), "{j2}");
+        assert!(!j2.contains("\"custom_id\":\"aur:help:home:3\""), "{j2}");
+    }
+
+    #[test]
+    fn category_card_has_commands_select_and_navigation() {
+        let cat = help_category("brand", "&", "VPS lifecycle", 0);
         assert!(cat.embed.is_some());
-        let cmd = catalog::find("deploy").unwrap();
+        assert_eq!(cat.components.len(), 3);
+        let json = components_json(&cat);
+        assert!(json.contains("aur:help:command"), "{json}");
+        assert!(json.contains("aur:help:select"), "{json}");
+        assert!(json.contains("\"value\":\"myvps\""), "{json}");
+        assert!(
+            json.contains("\"custom_id\":\"aur:help:cat:vps:1\""),
+            "{json}"
+        );
+        assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
+        // Page 1 exists for the large vps category and points back to page 0.
+        let page1 = help_category("brand", "&", "vps", 1);
+        let j1 = components_json(&page1);
+        assert!(j1.contains("\"custom_id\":\"aur:help:cat:vps:0\""), "{j1}");
+    }
+
+    #[test]
+    fn command_card_has_back_links() {
+        let cmd = catalog::find("deploy").expect("deploy");
         let c = help_command("brand", "&", cmd);
         assert!(c.embed.is_some());
+        let json = components_json(&c);
+        assert!(
+            json.contains("\"custom_id\":\"aur:help:cat:vps:0\""),
+            "{json}"
+        );
+        assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
+        assert!(json.contains("aur:help:select"), "{json}");
     }
 
     #[test]
-    fn search_card() {
-        let card = help_search("brand", "&", "zzz", &[]);
-        assert!(card.embed.is_some());
+    fn search_card_is_interactive() {
+        let empty = help_search("brand", "&", "zzz", &[]);
+        assert!(empty.embed.is_some());
+        let empty_json = components_json(&empty);
+        assert!(
+            empty_json.contains("\"custom_id\":\"aur:help:home:0\""),
+            "{empty_json}"
+        );
         let hits = catalog::by_category("vps");
-        let card2 = help_search("brand", "&", "web", &hits);
-        assert!(card2.embed.is_some());
+        let card = help_search("brand", "&", "web", &hits);
+        assert!(card.embed.is_some());
+        let json = components_json(&card);
+        assert!(json.contains("aur:help:command"), "{json}");
+        assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
+        // A close typo offers a button opening the suggested command.
+        let typo = help_search("brand", "&", "hlep", &[]);
+        let typo_json = components_json(&typo);
+        assert!(
+            typo_json.contains("\"custom_id\":\"aur:help:cmd:help\""),
+            "{typo_json}"
+        );
+    }
+
+    #[test]
+    fn quick_help_opens_real_overview() {
+        let card = quick_help("brand", "&");
+        let json = components_json(&card);
+        assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
+        assert!(!json.contains("aur:help:cat:general"), "{json}");
+    }
+
+    #[test]
+    fn snapshot_commands_are_removed() {
+        for name in [
+            "snapshot-create",
+            "snapshot-list",
+            "snapshot-delete",
+            "snap",
+            "snaps",
+        ] {
+            assert!(catalog::find(name).is_none(), "{name} still catalogued");
+        }
+        assert!(catalog::by_category("vps")
+            .iter()
+            .all(|c| !c.name.contains("snapshot")));
     }
 }

@@ -21,7 +21,7 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
 }
 
 /// List available plans.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "plans")]
 pub async fn plan_list(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -59,7 +59,7 @@ pub async fn plan_list(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Add a plan.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "plan-add")]
 pub async fn plan_add(
     ctx: Context<'_>,
     code: Option<String>,
@@ -118,7 +118,7 @@ pub async fn plan_add(
 }
 
 /// Remove a plan.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "plan-remove")]
 pub async fn plan_remove(ctx: Context<'_>, code: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -184,7 +184,7 @@ pub async fn plan_remove(ctx: Context<'_>, code: Option<String>) -> Result<(), E
 }
 
 /// Request a plan upgrade (opens a modal-free request with note).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "plan-request")]
 pub async fn plan_request(
     ctx: Context<'_>,
     code: Option<String>,
@@ -250,7 +250,7 @@ pub async fn plan_request(
 }
 
 /// List plan requests (admins).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "plan-requests")]
 pub async fn plan_requests(ctx: Context<'_>, filter: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -291,7 +291,7 @@ pub async fn plan_requests(ctx: Context<'_>, filter: Option<String>) -> Result<(
 }
 
 /// Close a plan request.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "plan-close")]
 pub async fn plan_close(
     ctx: Context<'_>,
     id: Option<i64>,

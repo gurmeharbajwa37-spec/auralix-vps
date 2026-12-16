@@ -28,7 +28,7 @@ fn need_guild(ctx: &Context<'_>) -> Option<serenity::GuildId> {
 }
 
 /// Show your invite count and rewards progress.
-#[poise::command(prefix_command, aliases("invites"))]
+#[poise::command(prefix_command, rename = "invite", aliases("invites"))]
 pub async fn invite(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -85,7 +85,7 @@ pub async fn invite(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Server invite leaderboard.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-stats")]
 pub async fn invite_stats(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -131,7 +131,7 @@ pub async fn invite_stats(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Rebuild invite tracking from Discord (diff snapshot).
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-sync")]
 pub async fn invite_sync(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -198,7 +198,7 @@ pub async fn invite_sync(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Invite audit trail for a user.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-audit")]
 pub async fn invite_audit(ctx: Context<'_>, user: Option<String>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -280,7 +280,7 @@ pub async fn invite_audit(ctx: Context<'_>, user: Option<String>) -> Result<(), 
 }
 
 /// List invite reward tiers.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-rewards")]
 pub async fn invite_rewards(ctx: Context<'_>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Public).await? {
         return Ok(());
@@ -339,7 +339,7 @@ pub async fn invite_rewards(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Add an invite reward tier.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-reward-add")]
 pub async fn invite_reward_add(
     ctx: Context<'_>,
     needed: Option<i64>,
@@ -349,7 +349,11 @@ pub async fn invite_reward_add(
 }
 
 /// Edit an invite reward tier.
-#[poise::command(prefix_command, aliases("invite-reward-update"))]
+#[poise::command(
+    prefix_command,
+    rename = "invite-reward-edit",
+    aliases("invite-reward-update")
+)]
 pub async fn invite_reward_edit(
     ctx: Context<'_>,
     id: Option<i64>,
@@ -364,7 +368,7 @@ pub async fn invite_reward_edit(
 }
 
 /// Toggle an invite reward tier.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-reward-toggle")]
 pub async fn invite_reward_toggle(ctx: Context<'_>, id: Option<i64>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
@@ -436,7 +440,7 @@ pub async fn invite_reward_toggle(ctx: Context<'_>, id: Option<i64>) -> Result<(
 }
 
 /// Remove an invite reward tier.
-#[poise::command(prefix_command)]
+#[poise::command(prefix_command, rename = "invite-reward-remove")]
 pub async fn invite_reward_remove(ctx: Context<'_>, id: Option<i64>) -> Result<(), Error> {
     if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());

@@ -509,6 +509,9 @@ async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resul
             }
         }
         "quick" => ui::help::quick_help(brand, &prefix),
+        // Placeholder id handed to duplicate edge buttons by `help_nav_row`;
+        // they are disabled, but route them safely if one ever fires.
+        "nav" => ui::help::help_overview(brand, &prefix, 0),
         _ => ui::help::help_overview(brand, &prefix, 0),
     };
     ctx.update_with(card).await;

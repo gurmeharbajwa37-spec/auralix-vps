@@ -373,6 +373,62 @@ mod tests {
         assert!(!json.contains("aur:help:cat:general"), "{json}");
     }
 
+    fn custom_ids(card: &Card) -> Vec<String> {
+        let value = serde_json::to_value(&card.components).expect("components json");
+        let mut ids = Vec::new();
+        for row in value.as_array().expect("rows") {
+            for comp in row["components"].as_array().expect("components") {
+                if let Some(id) = comp["custom_id"].as_str() {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+        ids
+    }
+
+    /// Discord rejects any message whose components repeat a `custom_id`, so
+    /// every card must use unique ids — including disabled edge buttons.
+    fn assert_unique_ids(card: &Card, context: &str) {
+        let mut seen = std::collections::HashSet::new();
+        for id in custom_ids(card) {
+            assert!(
+                seen.insert(id.clone()),
+                "duplicate custom_id '{id}' in {context}: {:?}",
+                custom_ids(card)
+            );
+        }
+    }
+
+    #[test]
+    fn no_help_card_repeats_a_custom_id() {
+        for page in 0..components::page_count(catalog::CATEGORIES.len(), CATEGORIES_PER_PAGE) {
+            assert_unique_ids(
+                &help_overview("brand", "&", page),
+                &format!("overview {page}"),
+            );
+        }
+        for (key, _) in catalog::CATEGORIES {
+            let pages = components::page_count(catalog::by_category(key).len(), COMMANDS_PER_PAGE);
+            for page in 0..pages {
+                assert_unique_ids(
+                    &help_category("brand", "&", key, page),
+                    &format!("category {key} page {page}"),
+                );
+            }
+        }
+        for cmd in catalog::COMMANDS {
+            assert_unique_ids(
+                &help_command("brand", "&", cmd),
+                &format!("command {}", cmd.name),
+            );
+        }
+        let hits = catalog::by_category("vps");
+        assert_unique_ids(&help_search("brand", "&", "web", &hits), "search hits");
+        assert_unique_ids(&help_search("brand", "&", "zzz", &[]), "search empty");
+        assert_unique_ids(&help_search("brand", "&", "hlep", &[]), "search typo");
+        assert_unique_ids(&quick_help("brand", "&"), "quick help");
+    }
+
     #[test]
     fn snapshot_commands_are_removed() {
         for name in [

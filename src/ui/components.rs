@@ -439,7 +439,12 @@ pub fn help_command_select(commands: &[(String, String)]) -> serenity::CreateAct
     )
 }
 
-/// Prev / Home / Next navigation row for help pages (at most three buttons).
+/// Prev / Home / Next navigation row for help pages (exactly three buttons so
+/// widths match the rest of the bot). On edge pages (first/last) or a
+/// single-page view two buttons point at the same page and would share a
+/// `custom_id`, which Discord rejects even when the buttons are disabled. The
+/// first button with a given id keeps it; later duplicates get a unique
+/// placeholder id while keeping their rendered (disabled) state.
 pub fn help_nav_row(
     prev_id: &str,
     prev_disabled: bool,
@@ -448,19 +453,43 @@ pub fn help_nav_row(
     next_id: &str,
     next_disabled: bool,
 ) -> serenity::CreateActionRow {
-    let prev = serenity::CreateButton::new(prev_id)
-        .label("\u{25C0} Prev")
-        .style(serenity::ButtonStyle::Secondary)
-        .disabled(prev_disabled);
-    let home = serenity::CreateButton::new(home_id)
-        .label("\u{1F3E0} Help home")
-        .style(serenity::ButtonStyle::Primary)
-        .disabled(home_disabled);
-    let next = serenity::CreateButton::new(next_id)
-        .label("Next \u{25B6}")
-        .style(serenity::ButtonStyle::Secondary)
-        .disabled(next_disabled);
-    serenity::CreateActionRow::Buttons(vec![prev, home, next])
+    let slots = [
+        (
+            prev_id,
+            prev_disabled,
+            "\u{25C0} Prev",
+            serenity::ButtonStyle::Secondary,
+        ),
+        (
+            home_id,
+            home_disabled,
+            "\u{1F3E0} Help home",
+            serenity::ButtonStyle::Primary,
+        ),
+        (
+            next_id,
+            next_disabled,
+            "Next \u{25B6}",
+            serenity::ButtonStyle::Secondary,
+        ),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    let buttons = slots
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (id, disabled, label, style))| {
+            let unique = if seen.insert(id) {
+                id.to_string()
+            } else {
+                format!("aur:help:nav:{idx}")
+            };
+            serenity::CreateButton::new(unique)
+                .label(label)
+                .style(style)
+                .disabled(disabled)
+        })
+        .collect();
+    serenity::CreateActionRow::Buttons(buttons)
 }
 
 /// Back / Quick help / All categories row shown on command and search cards.
@@ -615,6 +644,23 @@ mod tests {
         assert!(json.contains("debian-12"));
     }
 
+    /// Discord rejects any message whose components repeat a `custom_id`, so
+    /// every card must use unique ids — including disabled edge buttons.
+    fn assert_unique_custom_ids(rows: &[serenity::CreateActionRow]) {
+        let value: serde_json::Value = serde_json::to_value(rows).expect("json");
+        let mut seen = std::collections::HashSet::new();
+        for row in value.as_array().expect("rows") {
+            for comp in row["components"].as_array().expect("components") {
+                if let Some(id) = comp["custom_id"].as_str() {
+                    assert!(
+                        seen.insert(id.to_string()),
+                        "duplicate custom_id '{id}' in one card"
+                    );
+                }
+            }
+        }
+    }
+
     fn assert_three_button_rows(rows: &[serenity::CreateActionRow]) {
         let value: serde_json::Value = serde_json::to_value(rows).expect("json");
         for (idx, row) in value.as_array().expect("rows").iter().enumerate() {
@@ -659,6 +705,21 @@ mod tests {
         rows.extend(manage_delete_confirm_rows("vps-abc"));
         for row in &rows {
             assert_three_button_rows(std::slice::from_ref(row));
+        }
+        // Uniqueness is per card: check each builder's rows on its own.
+        assert_unique_custom_ids(std::slice::from_ref(&rows[0]));
+        for card_rows in [
+            vec![pagination_row("myvps", 0, 3)],
+            vec![dashboard_row(), retry_dm_row("tok")],
+            vps_action_rows("vps-abc"),
+            manage_action_rows("vps-abc", false),
+            manage_action_rows("vps-abc", true),
+            vec![manage_action_tools_row("vps-abc"), retry_dm_row("tok")],
+            vec![manage_os_select("vps-abc", &[]), manage_back_row("vps-abc")],
+            manage_reinstall_confirm_rows("vps-abc"),
+            manage_delete_confirm_rows("vps-abc"),
+        ] {
+            assert_unique_custom_ids(&card_rows);
         }
     }
 }

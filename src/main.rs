@@ -16,6 +16,8 @@ async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
 
     let config = Arc::new(Config::from_env().map_err(anyhow::Error::from)?);
+    // Share the configured brand icon with every card builder.
+    auralix_vps::ui::branding::init(config.brand_icon_url.clone());
 
     // `auralix-vps --serve-health`: run the standalone health exporter
     // (no gateway). Used for ops dashboards and memory measurements.

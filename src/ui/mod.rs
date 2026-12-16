@@ -1,5 +1,6 @@
 //! Premium UI system: design tokens, card builders and Discord components.
 
+pub mod branding;
 pub mod builders;
 pub mod card;
 pub mod components;

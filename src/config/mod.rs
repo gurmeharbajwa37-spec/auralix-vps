@@ -112,6 +112,10 @@ pub struct Config {
     pub delete_secret_messages: bool,
     /// Brand text used in card footers.
     pub brand: String,
+    /// Optional animated icon (public URL) rendered as the author icon beside
+    /// every card title. Sourced from `AURALIX_BRAND_ICON_URL`; when unset the
+    /// cards simply render without an icon.
+    pub brand_icon_url: Option<String>,
 }
 
 impl Config {
@@ -195,6 +199,10 @@ impl Config {
             cloudflared_enabled: env_bool("AURALIX_CLOUDFLARED_ENABLED", true),
             delete_secret_messages: env_bool("AURALIX_DELETE_SECRET_MESSAGES", true),
             brand: env_str("AURALIX_BRAND", "Auralix VPS"),
+            brand_icon_url: std::env::var("AURALIX_BRAND_ICON_URL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
         };
         cfg.validate()?;
         Ok(cfg)
@@ -230,6 +238,14 @@ impl Config {
             if !valid {
                 return Err(AuralixError::Config(
                     "AURALIX_PINGGY_PROXY must be a SOCKS5 host:port like 127.0.0.1:9050".into(),
+                ));
+            }
+        }
+        if let Some(url) = &self.brand_icon_url {
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(AuralixError::Config(
+                    "AURALIX_BRAND_ICON_URL must be an http(s) URL pointing at the icon image"
+                        .into(),
                 ));
             }
         }

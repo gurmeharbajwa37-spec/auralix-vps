@@ -110,12 +110,26 @@ pub fn base_embed(
     section: &str,
     brand: &str,
 ) -> serenity::CreateEmbed {
-    serenity::CreateEmbed::new()
+    let embed = serenity::CreateEmbed::new()
         .title(title)
         .description(description)
         .color(color)
         .footer(tokens::footer(section, brand))
-        .timestamp(serenity::Timestamp::now())
+        .timestamp(serenity::Timestamp::now());
+    apply_author_icon(embed, brand, super::branding::author_icon())
+}
+
+/// Attach the configured brand author icon (small image beside the title) when
+/// one is set. Pure helper so it is unit-testable without the global snapshot.
+pub fn apply_author_icon(
+    embed: serenity::CreateEmbed,
+    brand: &str,
+    icon_url: Option<&str>,
+) -> serenity::CreateEmbed {
+    match icon_url {
+        Some(url) => embed.author(serenity::CreateEmbedAuthor::new(brand).icon_url(url)),
+        None => embed,
+    }
 }
 
 /// Add an inline field to an embed.
@@ -125,4 +139,28 @@ pub fn field(
     value: impl Into<String>,
 ) -> serenity::CreateEmbed {
     embed.field(name, value, true)
+}
+
+#[cfg(test)]
+mod author_icon_tests {
+    use super::*;
+
+    fn embed() -> serenity::CreateEmbed {
+        serenity::CreateEmbed::new().title("t")
+    }
+
+    #[test]
+    fn applies_icon_when_configured() {
+        let e = apply_author_icon(embed(), "Auralix VPS", Some("https://x/y.gif"));
+        let json = serde_json::to_string(&e).expect("json");
+        assert!(json.contains("\"icon_url\":\"https://x/y.gif\""), "{json}");
+        assert!(json.contains("Auralix VPS"), "{json}");
+    }
+
+    #[test]
+    fn omits_author_when_unset() {
+        let e = apply_author_icon(embed(), "Auralix VPS", None);
+        let json = serde_json::to_string(&e).expect("json");
+        assert!(!json.contains("author"), "{json}");
+    }
 }

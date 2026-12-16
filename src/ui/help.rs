@@ -5,8 +5,6 @@
 //! navigation buttons (`aur:help:home:<page>`, `aur:help:cat:<key>:<page>`,
 //! `aur:help:cmd:<name>`).
 
-use poise::serenity_prelude as serenity;
-
 use super::card::{base_embed, Card};
 use super::components;
 use super::tokens;
@@ -260,11 +258,10 @@ pub fn quick_help(brand: &str, prefix: &str) -> Card {
         .join("\n");
     Card::new()
         .embed(|_e| base_embed("Quick help", desc, tokens::INFO, "help", brand))
-        .components(vec![serenity::CreateActionRow::Buttons(vec![
-            serenity::CreateButton::new("aur:help:home:0")
-                .label("\u{1F4D6} Full help")
-                .style(serenity::ButtonStyle::Primary),
-        ])])
+        .components(vec![
+            components::help_select(&category_options()),
+            components::help_back_row("aur:help:home:0", "", "aur:help:home:0"),
+        ])
 }
 
 #[cfg(test)]

@@ -143,10 +143,13 @@ pub fn confirm(
         })
         .components(vec![serenity::CreateActionRow::Buttons(vec![
             serenity::CreateButton::new(confirm_id)
-                .label("Confirm")
+                .label("\u{2705} Confirm")
                 .style(serenity::ButtonStyle::Danger),
             serenity::CreateButton::new(cancel_id)
-                .label("Cancel")
+                .label("\u{2716}\u{FE0F} Cancel")
+                .style(serenity::ButtonStyle::Secondary),
+            serenity::CreateButton::new("aur:help:home:0")
+                .label("\u{2753} Help")
                 .style(serenity::ButtonStyle::Secondary),
         ])])
 }
@@ -379,6 +382,27 @@ mod tests {
         let json = serde_json::to_string(&card.into_message()).unwrap_or_default();
         assert!(json.contains("Starting web-1"));
         assert!(json.contains('\u{23F3}'));
+    }
+
+    #[test]
+    fn confirm_card_uses_three_button_row() {
+        let card = confirm(
+            "vps",
+            "Auralix VPS",
+            "Delete web-1?",
+            "This destroys it.",
+            "aur:confirm:delete-vps:web-1",
+            "aur:cancel:vps-1",
+        );
+        let value = serde_json::to_value(&card.components).expect("json");
+        let rows = value.as_array().expect("rows");
+        assert_eq!(rows.len(), 1);
+        let buttons = rows[0]["components"].as_array().expect("buttons");
+        assert_eq!(buttons.len(), components::COMFY_BUTTONS);
+        let json = serde_json::to_string(&card.components).expect("json");
+        assert!(json.contains("aur:confirm:delete-vps:web-1"));
+        assert!(json.contains("aur:cancel:vps-1"));
+        assert!(json.contains("aur:help:home:0"));
     }
 
     #[test]

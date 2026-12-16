@@ -262,6 +262,20 @@ pub async fn handle_virt(ctx: &InteractionCtx, token: &str, choice: Option<&str>
     Ok(())
 }
 
+/// Navigation back from the OS step to the virtualization choice.
+pub async fn handle_back(ctx: &InteractionCtx, token: &str) -> AResult<()> {
+    let Some(mut flow) = CreateFlow::load(&ctx.data.db, token).await? else {
+        return expired(ctx).await;
+    };
+    flow.kvm = None;
+    flow.image = None;
+    flow.save(&ctx.data.db, token).await?;
+    let kind = node_kind(ctx, flow.node.as_deref());
+    ctx.update_with(virt_card(&ctx.data, &flow, token, kind))
+        .await;
+    Ok(())
+}
+
 /// Step 3: OS picked — acknowledge and deploy in the background.
 pub async fn handle_os(ctx: &InteractionCtx, token: &str) -> AResult<()> {
     let Some(flow) = CreateFlow::load(&ctx.data.db, token).await? else {
@@ -385,7 +399,7 @@ fn node_card(data: &Data, flow: &CreateFlow, token: &str) -> ui::Card {
     )
     .components(vec![
         ui::components::node_select(token, &nodes),
-        ui::components::create_cancel_row(token),
+        ui::components::create_nav_row(token, false),
     ])
 }
 
@@ -396,10 +410,10 @@ fn virt_card(data: &Data, flow: &CreateFlow, token: &str, kind: RuntimeKind) -> 
         "Create VPS \u{2022} 2/3 Virtualization",
         "Choose a lightweight container or a full KVM virtual machine.",
     )
-    .components(vec![
-        ui::components::create_virt_row(token, kvm_available(kind)),
-        ui::components::create_cancel_row(token),
-    ])
+    .components(vec![ui::components::create_virt_row(
+        token,
+        kvm_available(kind),
+    )])
 }
 
 fn os_card(data: &Data, flow: &CreateFlow, token: &str) -> ui::Card {
@@ -417,7 +431,7 @@ fn os_card(data: &Data, flow: &CreateFlow, token: &str) -> ui::Card {
     )
     .components(vec![
         ui::components::create_os_select(token, &images),
-        ui::components::create_cancel_row(token),
+        ui::components::create_nav_row(token, true),
     ])
 }
 

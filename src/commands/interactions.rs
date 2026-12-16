@@ -310,6 +310,7 @@ async fn create_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::R
         "node" => crate::commands::create::handle_node(ctx, token).await,
         "virt" => crate::commands::create::handle_virt(ctx, token, parts.get(4).copied()).await,
         "os" => crate::commands::create::handle_os(ctx, token).await,
+        "back" => crate::commands::create::handle_back(ctx, token).await,
         "cancel" => crate::commands::create::handle_cancel(ctx, token).await,
         _ => {
             ctx.refuse("Unknown create step.").await;
@@ -356,6 +357,11 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
         "manage" => (
             "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
             "Loading live status and metrics.",
+            "a few seconds",
+        ),
+        "refresh" => (
+            "\u{1F504} Refreshing\u{2026}",
+            "Fetching fresh status and live metrics.",
             "a few seconds",
         ),
         _ => (
@@ -431,6 +437,21 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
         "manage" => {
             let card = crate::commands::manage::open_card(&ctx.data, ctx.user(), &vps).await;
             ctx.edit_public(card).await;
+        }
+        "refresh" => {
+            let refreshed = match ctx.data.runtimes.for_node(&vps.node) {
+                Ok(rt) => match rt.metrics(&vps.name).await {
+                    Ok(m) => crate::vps::with_metrics(&vps, m),
+                    Err(_) => vps.clone(),
+                },
+                Err(_) => vps.clone(),
+            };
+            let card = ui::vps_card(
+                &refreshed,
+                &ctx.data.config.brand,
+                chrono::Utc::now().timestamp(),
+            );
+            ctx.edit_private(card).await;
         }
         _ => {
             ctx.edit_private(ui::error(
@@ -547,6 +568,17 @@ async fn dashboard_controls(ctx: &InteractionCtx, parts: &[&str]) -> crate::erro
 }
 
 async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
+    let action = parts.get(2).copied().unwrap_or_default();
+    if action == "dismiss" {
+        ctx.update_with(ui::info(
+            "access",
+            &ctx.data.config.brand,
+            "Notice dismissed",
+            "No secret was posted here. Run the command again if you still need access.",
+        ))
+        .await;
+        return Ok(());
+    }
     // Custom id: `aur:dm:retry:<token>`.
     let token = parts.get(3).copied().unwrap_or_default();
     // Pending DM payloads live in the keyvals table under dm-pending:<token>.

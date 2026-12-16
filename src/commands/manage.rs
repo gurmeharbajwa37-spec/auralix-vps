@@ -1125,6 +1125,37 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 Err(e) => fail_notice(ctx, &vps_row.id, "Tunnel failed", &e, true).await,
             }
         }
+        "ports" => {
+            let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &vps_row.id).await?;
+            let desc = if ports.is_empty() {
+                format!(
+                    "No ports are mapped on **{}** yet.\n\nUse `&ports {}` to view or change port forwards.",
+                    vps_row.name, vps_row.name
+                )
+            } else {
+                let lines = ports
+                    .iter()
+                    .map(|p| format!("\u{2022} **{}/{}**", p.port, p.protocol))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!(
+                    "Mapped ports on **{}**:\n{lines}\n\nUse `&ports {}` for the full port manager.",
+                    vps_row.name, vps_row.name
+                )
+            };
+            let card = ui::Card::new()
+                .embed(|_e| {
+                    ui::card::base_embed(
+                        "\u{1F50C} Ports",
+                        desc.as_str(),
+                        ui::tokens::INFO,
+                        "manage",
+                        &ctx.data.config.brand,
+                    )
+                })
+                .components(vec![ui::components::manage_back_row(&vps_row.id)]);
+            ctx.respond_public(card).await;
+        }
         "status" => {
             ctx.begin_public(ui::busy(
                 "manage",

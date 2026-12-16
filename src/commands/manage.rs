@@ -693,23 +693,38 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
         }
         "ssh" => {
+            let direct = ctx.data.config.tunnel_mode() == "direct";
+            let ssh_desc = format!(
+                "Making sure the SSH server is installed and running in **{}**, then {}.",
+                vps_row.name,
+                if ctx.data.config.tunnels_enabled() {
+                    if direct {
+                        "confirming your direct public address and sending your login details by DM"
+                    } else {
+                        "opening a public tunnel and sending your login details by DM"
+                    }
+                } else {
+                    "sending your login details by DM"
+                }
+            );
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F511} Preparing SSH access\u{2026}",
-                &format!(
-                    "Making sure the SSH server is installed and running in **{}**, then sending your login details by DM.",
-                    vps_row.name
-                ),
-                "about 10\u{2013}30 seconds (longer the first time, while OpenSSH installs)",
+                &ssh_desc,
+                if ctx.data.config.tunnels_enabled() && !direct {
+                    "about 10\u{2013}35 seconds (longer the first time, while OpenSSH installs and the tunnel opens)"
+                } else {
+                    "about 10\u{2013}30 seconds (longer the first time, while OpenSSH installs)"
+                },
             ))
             .await;
-            ensure_ssh(ctx, &vps_row).await;
-            // Direct mode: allocate/reuse the stable host→guest 22 forward
-            // and DM the Termius-ready public address (container IPs are
-            // unreachable from outside). open_tunnel also syncs the guest
-            // root password with the stored one.
-            let body = if ctx.data.config.public_host.is_some() {
+            // With tunnels enabled (direct public-IP mode or Pinggy
+            // fallback): allocate/reuse the host→guest 22 forward and DM the
+            // Termius-ready public address. Container IPs are unreachable
+            // from outside, so they are only used when tunnels are disabled.
+            // open_tunnel also syncs the guest root password.
+            let body = if ctx.data.config.tunnels_enabled() {
                 match crate::commands::access::open_tunnel(&ctx.data, &vps_row, 22).await {
                     Ok((endpoint, pw)) => dm::tunnel_dm_body(
                         &vps_row.name,
@@ -1275,14 +1290,6 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
     Ok(())
 }
 
-/// Best-effort sshd install/configure inside the guest (same as `&ssh`).
-async fn ensure_ssh(ctx: &InteractionCtx, v: &Vps) {
-    let Ok(rt) = ctx.data.runtimes.for_node(&v.node) else {
-        return;
-    };
-    let _ = crate::access::ssh::ensure_ssh_server(rt.as_ref(), v).await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1375,6 +1382,55 @@ mod tests {
         assert!(!can_manage(&other, 10));
         assert!(can_manage(&admin, 10));
         assert!(can_manage(&config_owner, 10));
+    }
+
+    #[tokio::test]
+    async fn manage_picker_lists_and_resolves_owners_vps_by_snowflake() {
+        let db = crate::db::Db::connect_in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        const DAMAN: u64 = 1123478598611902485;
+        const OTHER: u64 = 1482046005649084628;
+        let make = |id: &str, name: &str, owner_id: u64| {
+            let mut v = sample_vps();
+            v.id = id.into();
+            v.name = name.into();
+            v.owner_id = owner_id;
+            v
+        };
+        for v in [
+            make("vps-4493d3ed", "daman-jot-vps", DAMAN),
+            make("vps-db3b8f39", "daman-jot-vps-2", DAMAN),
+            make("vps-d8a3dd53", "preeti-05-vps", OTHER),
+        ] {
+            repo::insert(db.pool(), &v).await.unwrap();
+        }
+        let mine = repo::list_by_owner(db.pool(), DAMAN).await.unwrap();
+        assert_eq!(mine.len(), 2);
+        assert_eq!(mine[0].name, "daman-jot-vps");
+        assert_eq!(mine[1].name, "daman-jot-vps-2");
+        assert!(mine.iter().all(|v| v.owner_id == DAMAN));
+
+        // Picker option value is the VPS id, and selecting it resolves the row.
+        let options: Vec<(String, String, String)> = mine
+            .iter()
+            .map(|v| (v.id.clone(), v.name.clone(), v.status.clone()))
+            .collect();
+        let json = serde_json::to_string(&ui::components::manage_pick_select(&options))
+            .unwrap_or_default();
+        assert!(json.contains("vps-4493d3ed"));
+        assert!(json.contains("vps-db3b8f39"));
+        assert!(!json.contains("vps-d8a3dd53"));
+
+        let daman_user = actor(DAMAN, Role::VpsUser);
+        for id in ["vps-4493d3ed", "vps-db3b8f39"] {
+            let row = repo::get(db.pool(), id)
+                .await
+                .unwrap()
+                .expect("selected row");
+            assert_eq!(row.owner_id, DAMAN);
+            assert!(can_manage(&daman_user, row.owner_id));
+            assert!(!can_manage(&actor(OTHER, Role::VpsUser), row.owner_id));
+        }
     }
 
     #[test]

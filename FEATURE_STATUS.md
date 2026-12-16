@@ -30,14 +30,14 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 
 | Feature | Status | Notes |
 |---|---|---|
-| ssh | done | details by DM; best-effort sshd ensure inside guest |
+| ssh | done | always gives a **reachable** Termius address by DM: in direct mode the stable `<public_host>:<allocated port>`; on hosts without a public IP a real Pinggy tunnel endpoint (no longer DMs the unreachable container `10.x` IP unless tunnels are disabled); best-effort sshd ensure + root password sync |
 | ssh-status | done | port, address, key count |
 | password view / password-rotate | done | CSPRNG, DM-only, redacted in logs |
 | ssh-add-key / ssh-keys / ssh-remove-key | done | key deleted from channel after parsing |
 | terminal (web terminal) | done | token-based link, 30 min TTL, DM-delivered |
 | shareable terminal session | done | real `sshx.io` link via host `sshx` CLI on Linux guests (link DM-only, 30 min TTL); token link fallback when binary is absent |
 | share-user / share-ruser / whitelist | done | whitelist table drives shared management |
-| pinggy / tunnel / reconnect-pinggy | done | preferred **direct mode** when `AURALIX_PUBLIC_HOST` is set (dedicated-IP hosts): Termius connects straight to `<public_host>:<allocated 20000–60000 port>` — free, unlimited across VPSs, stable, no expiry; `&ssh` and the manage 🔗 Tunnel button allocate/reuse the stable host→guest forward and DM the address + root login (address never posted in channels/audit). Pinggy free TCP via system `ssh` (Serveo fallback) remains only for hosts without a public IP; its addresses expire (~60 min) |
+| pinggy / tunnel / reconnect-pinggy | done | preferred **direct mode** when `AURALIX_PUBLIC_HOST` is set (dedicated-IP hosts): Termius connects straight to `<public_host>:<allocated 20000–60000 port>` — free, unlimited across VPSs, stable, no expiry; `&ssh` and the manage 🔗 Tunnel button allocate/reuse the stable host→guest forward and DM the address + root login (address never posted in channels/audit). Pinggy free TCP via system `ssh` remains only for hosts without a public IP; it retries once on a fresh circuit, its addresses expire (~60 min), and `&ssh` / manage SSH always use it instead of exposing the unreachable container IP |
 | tunnel-status | done | active mode (direct/pinggy/disabled), allocated-forward state, binary presence |
 | cloudflare-status / cloudflare-fix | done | probe via `cloudflared --version` |
 | ports / ports-add-user / ports-remove-user | done | proxy devices in runtime, reserved-port rules |

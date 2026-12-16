@@ -154,14 +154,20 @@ pub fn tunnel_dm_body(
     // is the same every time, so say so instead of promising a restart.
     let direct = provider == "Direct";
     let ssh_note = if direct {
-        "This is your server's permanent direct address on the host — it stays the same while the VPS runs and does not expire. Run `&ssh {vps_name}` or the **Tunnel** manage button any time to see it again."
+        format!(
+            "This is your server's permanent direct address on the host — it stays the same while the VPS runs and does not expire. Run `&ssh {vps_name}` or the **Tunnel** manage button any time to see it again."
+        )
     } else {
-        "The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name}` or the **Tunnel** manage button for a fresh address."
+        format!(
+            "The tunnel stops when the VPS is stopped, the bot restarts, or after about an hour; run `&ssh {vps_name}` or the **Tunnel** manage button for a fresh address."
+        )
     };
     let generic_note = if direct {
-        "This is your server's permanent direct address on the host — it stays the same while the VPS runs and does not expire."
+        "This is your server's permanent direct address on the host — it stays the same while the VPS runs and does not expire.".to_string()
     } else {
-        "The tunnel stops when the VPS is stopped, the bot restarts, or after about 6 hours; run `&pinggy {vps_name} {guest_port}` for a fresh address."
+        format!(
+            "The tunnel stops when the VPS is stopped, the bot restarts, or after about an hour; run `&pinggy {vps_name} {guest_port}` for a fresh address."
+        )
     };
     let via = if direct {
         "directly on the host".to_string()
@@ -210,9 +216,16 @@ mod tests {
         assert!(ssh.contains("40527"));
         assert!(ssh.contains("root"));
         assert!(ssh.contains("ssh -p 40527 root@abc.pinggy.link"));
+        // Placeholders are expanded, never shown literally.
+        assert!(ssh.contains("web-1"));
+        assert!(!ssh.contains("{vps_name}"));
+        assert!(!ssh.contains("{guest_port}"));
         let generic = tunnel_dm_body("web-1", "x.pinggy.link:9000", "Pinggy", 3000, None);
         assert!(generic.contains("port 3000"));
         assert!(generic.contains("x.pinggy.link:9000"));
+        assert!(generic.contains("&pinggy web-1 3000"));
+        assert!(!generic.contains("{vps_name}"));
+        assert!(!generic.contains("{guest_port}"));
         // Direct mode: permanent host address, no tunnel expiry language.
         let direct = tunnel_dm_body("web-1", "203.0.113.10:20176", "Direct", 22, Some("pw-123"));
         assert!(direct.contains("permanent direct address"));

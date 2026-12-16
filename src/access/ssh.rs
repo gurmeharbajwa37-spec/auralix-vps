@@ -125,25 +125,62 @@ else
 fi
 "#;
 
+/// Quick loopback probe: does the host→guest forward on `host_port`
+/// answer with an SSH banner? Verifies both that the VPS is running and
+/// that its sshd is listening without requiring a runtime database call.
+pub async fn local_ssh_answers(host_port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], host_port));
+    let Ok(Ok(mut stream)) = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::net::TcpStream::connect(addr),
+    )
+    .await
+    else {
+        return false;
+    };
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 32];
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), stream.read(&mut buf)).await,
+        Ok(Ok(n)) if String::from_utf8_lossy(&buf[..n]).starts_with("SSH-")
+    )
+}
+
 /// Make sure an SSH server is installed, configured for root password login
 /// and listening inside the guest (required for Termius via a direct
-/// public address or a tunnel). Idempotent.
+/// public address or a tunnel). Idempotent. Retries once because the
+/// runtime's database can transiently reject an exec ("context deadline
+/// exceeded") under host load while the instance itself is healthy.
 pub async fn ensure_ssh_server(runtime: &dyn crate::runtime::VmRuntime, vps: &Vps) -> Result<()> {
     if runtime.kind() == crate::config::RuntimeKind::Mock {
         return Ok(());
     }
-    let out = runtime
-        .exec(&vps.name, &["sh", "-c", SSH_SETUP_SCRIPT])
-        .await?;
-    if out.stdout.contains("READY") {
-        Ok(())
-    } else {
-        Err(crate::errors::AuralixError::runtime(format!(
-            "SSH server is not listening inside {} after setup: {}",
-            vps.name,
-            out.tail(300)
-        )))
+    let mut last_error: Option<crate::errors::AuralixError> = None;
+    for attempt in 0..2 {
+        match runtime
+            .exec(&vps.name, &["sh", "-c", SSH_SETUP_SCRIPT])
+            .await
+        {
+            Ok(out) if out.stdout.contains("READY") => return Ok(()),
+            Ok(out) => {
+                last_error = Some(crate::errors::AuralixError::runtime(format!(
+                    "SSH server is not listening inside {} after setup: {}",
+                    vps.name,
+                    out.tail(300)
+                )));
+            }
+            Err(e) => last_error = Some(e),
+        }
+        if attempt == 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
     }
+    Err(last_error.unwrap_or_else(|| {
+        crate::errors::AuralixError::runtime(format!(
+            "SSH server setup did not complete inside {}",
+            vps.name
+        ))
+    }))
 }
 
 /// Fingerprint of a key line: derive a stable pseudo-fingerprint without

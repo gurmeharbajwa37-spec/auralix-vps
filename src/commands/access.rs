@@ -50,12 +50,13 @@ pub async fn ssh_cmd(
     };
     match load_vps(&ctx, &name).await {
         Ok(row) => {
-            // Direct mode (dedicated public host IP): `&ssh` allocates/reuses
-            // the stable host→guest 22 forward and DMs the Termius-ready
-            // public address plus the synced root password. This is the
-            // path Termius users actually need; the legacy block below uses
-            // the container's private IP, which only works on the host LAN.
-            if data.config.public_host.is_some() {
+            // Reachable SSH: with tunnels enabled (direct public-IP mode or
+            // the Pinggy fallback) allocate/reuse the host→guest 22 forward,
+            // open the public endpoint and DM the Termius-ready address plus
+            // the synced root password. The container's own private IP is
+            // only used when tunnels are explicitly disabled.
+            if data.config.tunnels_enabled() {
+                let direct = data.config.tunnel_mode() == "direct";
                 let handle = send_card(
                     ctx,
                     ui::busy(
@@ -63,10 +64,19 @@ pub async fn ssh_cmd(
                         brand,
                         "\u{1F511} Preparing SSH access\u{2026}",
                         &format!(
-                            "Making sure SSH is running in **{}** and confirming your direct Termius address on this host, then sending your login by DM.",
-                            row.name
+                            "Making sure SSH is running in **{}**, then {} and sending your Termius login by DM.",
+                            row.name,
+                            if direct {
+                                "confirming your direct public address on this host"
+                            } else {
+                                "opening a public tunnel to it"
+                            }
                         ),
-                        "about 5\u{2013}20 seconds (longer the first time, while OpenSSH installs)",
+                        if direct {
+                            "about 5\u{2013}20 seconds (longer the first time, while OpenSSH installs)"
+                        } else {
+                            "about 5\u{2013}25 seconds (longer the first time, while OpenSSH installs)"
+                        },
                     ),
                 )
                 .await?;
@@ -80,18 +90,35 @@ pub async fn ssh_cmd(
                             pw.as_deref(),
                         );
                         match deliver_secret(ctx, "SSH access", &body).await {
-                            Ok(_) => {
+                            Ok(true) => {
+                                let desc = if direct {
+                                    format!(
+                                        "Your direct Termius address for **{}** was sent to your DMs.",
+                                        row.name
+                                    )
+                                } else {
+                                    format!(
+                                        "Your public SSH tunnel address for **{}** was sent to your DMs.",
+                                        row.name
+                                    )
+                                };
                                 handle
                                     .edit(
                                         ctx,
-                                        ui::success(
+                                        ui::success("access", brand, "SSH details sent", &desc)
+                                            .into_reply(),
+                                    )
+                                    .await?;
+                            }
+                            Ok(false) => {
+                                handle
+                                    .edit(
+                                        ctx,
+                                        ui::info(
                                             "access",
                                             brand,
-                                            "SSH details sent",
-                                            &format!(
-                                                "Your direct Termius address for **{}** was sent to your DMs.",
-                                                row.name
-                                            ),
+                                            "Could not DM SSH details",
+                                            "Enable **Direct messages from server members**, then press **Retry DM** on the notice below.",
                                         )
                                         .into_reply(),
                                     )
@@ -115,17 +142,16 @@ pub async fn ssh_cmd(
                         }
                     }
                     Err(e) => {
+                        let hint = if direct {
+                            "Start the VPS first (`&start`), then retry. If SSH still fails, check `&ssh-status`."
+                        } else {
+                            "Start the VPS first (`&start`), then retry. If the tunnel edge is unreachable, try again in a minute."
+                        };
                         handle
                             .edit(
                                 ctx,
-                                ui::error(
-                                    "access",
-                                    brand,
-                                    &e.to_string(),
-                                    "Start the VPS first (`&start`), then retry.",
-                                    "AUR-E-RTM",
-                                )
-                                .into_reply(),
+                                ui::error("access", brand, &e.to_string(), hint, "AUR-E-RTM")
+                                    .into_reply(),
                             )
                             .await?;
                     }
@@ -275,7 +301,7 @@ async fn ensure_ssh_ready(
 /// is **direct** — the already-listening-all-interfaces host→guest forward
 /// is used as-is, so no tunnel process is started, any number of VPSs can
 /// be exposed at once, and the address is stable. Otherwise the free
-/// Pinggy/Serveo SSH-tunnel fallback is used. The endpoint is a secret:
+/// Pinggy SSH-tunnel fallback is used. The endpoint is a secret:
 /// callers must deliver it by DM only and never log or audit it.
 pub(crate) async fn open_tunnel(
     data: &crate::commands::Data,
@@ -283,18 +309,8 @@ pub(crate) async fn open_tunnel(
     guest_port: u16,
 ) -> crate::errors::Result<(crate::network::pinggy::Endpoint, Option<String>)> {
     let rt = data.runtimes.for_node(&row.node)?;
-    rt.exec(&row.name, &["sh", "-c", "echo ready"])
-        .await
-        .map_err(|_| {
-            crate::errors::AuralixError::runtime(format!(
-                "instance {} is not reachable — start it first, then try again",
-                row.name
-            ))
-        })?;
-    if guest_port == 22 {
-        // Termius needs a listening sshd that accepts root password login.
-        crate::access::ssh::ensure_ssh_server(rt.as_ref(), row).await?;
-    }
+    // Resolve/reuse the host→guest forward first: remembered forwards keep
+    // working even if the runtime API is briefly unavailable under host load.
     let map = crate::network::ports::ensure_tunnel_forward(
         data.db.pool(),
         rt.as_ref(),
@@ -303,6 +319,41 @@ pub(crate) async fn open_tunnel(
         guest_port,
     )
     .await?;
+    let mut skip_password_sync = false;
+    if guest_port == 22 {
+        // Once the guest sshd has been configured for root password login the
+        // result is remembered, so later presses skip runtime exec round-trips
+        // when the forward already answers with an SSH banner (VPS running).
+        let setup_key = format!("ssh-setup:{}", row.id);
+        let setup_done = data.db.kv_get(&setup_key).await.ok().flatten().is_some();
+        let answers = crate::access::ssh::local_ssh_answers(map.host_port).await;
+        skip_password_sync = answers && setup_done;
+        let mut ok = skip_password_sync;
+        if !ok {
+            match crate::access::ssh::ensure_ssh_server(rt.as_ref(), row).await {
+                Ok(()) => {
+                    let _ = data.db.kv_set(&setup_key, "1").await;
+                    ok = true;
+                    // Freshly configured: sync the stored password too.
+                    skip_password_sync = false;
+                }
+                Err(e) => {
+                    tracing::warn!(target: "access", "SSH setup for {} failed: {e}", row.name);
+                    // Do not fail when sshd already answers on the forward
+                    // (the runtime DB can transiently time out while the
+                    // instance and its proxy device are healthy).
+                    ok = answers && crate::access::ssh::local_ssh_answers(map.host_port).await;
+                    skip_password_sync = ok;
+                }
+            }
+        }
+        if !ok {
+            return Err(crate::errors::AuralixError::runtime(format!(
+                "SSH is not answering inside {} — start the VPS first (`&start`), then try again",
+                row.name
+            )));
+        }
+    }
     let endpoint = if let Some(public_host) = data.config.public_host.as_deref() {
         // Direct: Incus proxy device is already listening on <host>:<port>.
         // Nothing to spawn, nothing to expire, nothing to rate-limit.
@@ -320,9 +371,13 @@ pub(crate) async fn open_tunnel(
     let password = if guest_port == 22 {
         let pw = password::ensure_password(data.db.pool(), &data.redactor, &row.id, "root").await?;
         // Keep the guest password in sync with the stored one so the DM'd
-        // password actually logs in via Termius.
-        if let Err(e) = rt.set_password(&row.name, "root", &pw).await {
-            tracing::warn!(target: "access", "set_password for tunnel failed: {e}");
+        // password actually logs in via Termius. Skip the runtime round-trip
+        // when sshd setup already succeeded and the password was synced then
+        // (password changes sync through their own command).
+        if !skip_password_sync {
+            if let Err(e) = rt.set_password(&row.name, "root", &pw).await {
+                tracing::warn!(target: "access", "set_password for tunnel failed: {e}");
+            }
         }
         Some(pw)
     } else {
@@ -428,7 +483,11 @@ pub async fn password_rotate(ctx: Context<'_>, name: Option<String>) -> Result<(
             let pw =
                 password::rotate_password(data.db.pool(), &data.redactor, &row.id, "root").await?;
             if let Ok(rt) = data.runtimes.for_node(&row.node) {
-                let _ = rt.set_password(&row.name, "root", &pw).await;
+                if rt.set_password(&row.name, "root", &pw).await.is_err() {
+                    // Let the next SSH/tunnel request re-run setup and sync
+                    // the stored password into the guest.
+                    let _ = data.db.kv_clear(&format!("ssh-setup:{}", row.id)).await;
+                }
             }
             crate::security::audit::record(
                 &data.db,
@@ -1673,7 +1732,7 @@ mod tests {
         assert_eq!(endpoint.host, "203.0.113.10");
         assert!(endpoint.port >= 20000);
         assert!(password.is_some_and(|pw| !pw.is_empty()));
-        // No Pinggy/Serveo tunnel process was registered...
+        // No Pinggy tunnel process was registered...
         assert!(crate::network::pinggy::active_tunnel(&row.id).is_none());
         // ...and the allocated forward is remembered for reuse.
         assert_eq!(
@@ -1686,5 +1745,106 @@ mod tests {
         assert_eq!(again, endpoint);
 
         std::env::remove_var("AURALIX_PUBLIC_HOST");
+    }
+
+    #[tokio::test]
+    #[ignore = "live host probe; requires incus + tor + live db"]
+    async fn live_pinggy_mode_open_tunnel_smoke() {
+        std::env::set_var("DISCORD_TOKEN", "test-token-1234567890-abcdefghij");
+        std::env::remove_var("AURALIX_PUBLIC_HOST");
+        std::env::set_var("AURALIX_RUNTIME", "incus");
+        std::env::set_var(
+            "AURALIX_DATABASE_URL",
+            "sqlite:///root/auralix-vps/data/auralix.db",
+        );
+        std::env::set_var("AURALIX_PINGGY_PROXY", "127.0.0.1:9050");
+        let cfg = std::sync::Arc::new(crate::config::Config::from_env().unwrap());
+        assert_eq!(cfg.tunnel_mode(), "pinggy");
+        let db = crate::db::Db::connect(&cfg.database_url).await.unwrap();
+        let redactor = std::sync::Arc::new(crate::security::redaction::Redactor::new());
+        let mut registry = crate::runtime::RuntimeRegistry::new();
+        registry.register(
+            "local",
+            std::sync::Arc::new(crate::runtime::incus::new(
+                &cfg.incus_bin,
+                cfg.runtime_timeout,
+                redactor.clone(),
+            )),
+        );
+        let data = crate::commands::Data {
+            config: cfg,
+            db,
+            runtimes: std::sync::Arc::new(registry),
+            redactor,
+            started_at: chrono::Utc::now(),
+            prefixes: std::sync::Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
+        };
+        // Both of daman-jot's VPSes must yield a reachable SSH endpoint.
+        for name in ["daman-jot-vps", "daman-jot-vps-2"] {
+            let row = crate::vps::repo::get(data.db.pool(), name)
+                .await
+                .unwrap()
+                .expect("row");
+            let started = std::time::Instant::now();
+            let (endpoint, pw) = open_tunnel(&data, &row, 22).await.expect("tunnel");
+            let elapsed = started.elapsed();
+            assert_eq!(endpoint.provider, "Pinggy");
+            assert!(endpoint.port >= 22);
+            assert!(pw.is_some());
+            // The remembered value is the stable host-side forward port
+            // (reused across tunnel openings), not Pinggy's ephemeral port.
+            let mapped =
+                crate::network::ports::saved_forward_port(data.db.pool(), &row.id, 22).await;
+            assert!(mapped.is_some_and(|p| p >= 20000));
+            // Connect to the public endpoint through Tor (the only egress
+            // path from this host) and verify the guest sshd banner.
+            let mut child = tokio::process::Command::new("nc")
+                .args([
+                    "-X",
+                    "5",
+                    "-x",
+                    "127.0.0.1:9050",
+                    &endpoint.host,
+                    &endpoint.port.to_string(),
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("nc");
+            let mut stdout = child.stdout.take().expect("stdout");
+            let mut buf = [0u8; 64];
+            let mut total = 0usize;
+            use tokio::io::AsyncReadExt;
+            let read = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while total < buf.len() {
+                    match stdout.read(&mut buf[total..]).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => total += n,
+                    }
+                    if buf[..total].windows(1).any(|w| w == b"\n") {
+                        break;
+                    }
+                }
+            })
+            .await;
+            let banner = String::from_utf8_lossy(&buf[..total]).into_owned();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            crate::network::pinggy::stop_tunnel(&row.id).await;
+            println!(
+                "LIVE {name}: provider={} in {elapsed:?} banner={:?}",
+                endpoint.provider,
+                banner.trim(),
+            );
+            assert!(
+                read.is_ok() && banner.starts_with("SSH-2.0"),
+                "public endpoint for {name} did not serve SSH: {banner:?}"
+            );
+        }
     }
 }

@@ -9,15 +9,14 @@
 //! stable across restarts, and no expiry. See
 //! [`Endpoint::direct`].
 //!
-//! Fallback mode — **Pinggy/Serveo**: a long-lived `ssh -T` session to a
-//! tunnel edge with a remote forward (`-R 0:127.0.0.1:<local_port>`).
-//! Pinggy's free TCP endpoint
-//! (`tcp@free.pinggy.io`) answers with a `tcp://<host>.pinggy.link:<port>`
-//! address; Serveo's free TCP forwarding (`ssh -R 0:... serveo.net`) is used
-//! automatically when Pinggy cannot be reached from this host. The public
-//! `host:port` endpoint is a secret-ish credential (anyone holding it can
-//! reach the guest service), so it is only ever returned to the caller for
-//! DM delivery — never logged or audited.
+//! Fallback mode — **Pinggy**: a long-lived `ssh -T` session to a tunnel
+//! edge with a remote forward (`-R 0:127.0.0.1:<local_port>`). Pinggy's free
+//! TCP endpoint (`tcp@free.pinggy.io`) answers with a
+//! `tcp://<host>.pinggy.link:<port>` address (or
+//! `<id>-<tor-exit-ip>.run.pinggy-free.link:<port>` when routed via Tor).
+//! The public `host:port` endpoint is a secret-ish credential (anyone
+//! holding it can reach the guest service), so it is only ever returned to
+//! the caller for DM delivery — never logged or audited.
 //!
 //! Everything runs via `tokio::process::Command` argument vectors; no shell
 //! strings are built.
@@ -35,13 +34,11 @@ use tokio::sync::mpsc;
 use crate::errors::{AuralixError, Result};
 use crate::process;
 
-/// Provider attempt order for one tunnel request: Pinggy first (it is the
-/// only free provider found to reliably serve raw TCP from this host),
-/// retried once — a fresh attempt usually lands on a fresh Tor circuit,
-/// which fixes the intermittent "one slow circuit ate the whole timeout"
-/// failure — then Serveo as a last resort.
-fn provider_attempts() -> [&'static Provider; 3] {
-    [&PINGGY, &PINGGY, &SERVEO]
+/// Provider attempt order for one tunnel request: Pinggy twice — a fresh
+/// attempt usually lands on a fresh Tor circuit, which fixes the
+/// intermittent "one slow circuit ate the whole timeout" failure.
+fn provider_attempts() -> [&'static Provider; 2] {
+    [&PINGGY, &PINGGY]
 }
 
 /// How long a tunnel session may live before it is reaped.
@@ -50,7 +47,7 @@ pub const TUNNEL_TTL_SECS: u64 = 6 * 3600;
 /// A public tunnel endpoint (`host:port`) handed to users for Termius etc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Endpoint {
-    /// Tunnel provider (`Direct`, `Pinggy` or `Serveo`).
+    /// Tunnel provider (`Direct` or `Pinggy`).
     pub provider: String,
     /// Public hostname clients connect to.
     pub host: String,
@@ -186,24 +183,15 @@ const PINGGY: Provider = Provider {
 /// while a retry usually gets a fresh one.
 const PROXY_TIMEOUT_SECS: u64 = 25;
 
-const SERVEO: Provider = Provider {
-    name: "Serveo",
-    destination: "serveo.net",
-    server_port: None,
-    timeout_secs: 15,
-};
-
 /// Build the `ssh` argument vector for a tunnel to `local_port` on this
 /// host. No shell strings are used. When `proxy` is `Some("host:port")`
 /// (SOCKS5, e.g. local Tor), the Pinggy connection is routed through it via
 /// `nc -X 5` — used when this host's direct egress to Pinggy's edge is
 /// blocked. `-4` + `ConnectionAttempts=1` keep unreachable edges failing
 /// fast instead of hanging through address retries.
-pub fn ssh_args(provider_name: &str, local_port: u16, proxy: Option<&str>) -> Vec<String> {
-    let (destination, server_port) = match provider_name {
-        "Serveo" => (SERVEO.destination, SERVEO.server_port),
-        _ => (PINGGY.destination, PINGGY.server_port),
-    };
+pub fn ssh_args(_provider_name: &str, local_port: u16, proxy: Option<&str>) -> Vec<String> {
+    let destination = PINGGY.destination;
+    let server_port = PINGGY.server_port;
     let mut args: Vec<String> = vec![
         "-T".into(),
         "-4".into(),
@@ -230,11 +218,9 @@ pub fn ssh_args(provider_name: &str, local_port: u16, proxy: Option<&str>) -> Ve
         "-o".into(),
         "PubkeyAuthentication=no".into(),
     ];
-    if provider_name != "Serveo" {
-        if let Some(proxy) = proxy {
-            args.push("-o".into());
-            args.push(format!("ProxyCommand=nc -X 5 -x {proxy} %h %p"));
-        }
+    if let Some(proxy) = proxy {
+        args.push("-o".into());
+        args.push(format!("ProxyCommand=nc -X 5 -x {proxy} %h %p"));
     }
     if let Some(port) = server_port {
         args.push("-p".into());
@@ -270,15 +256,9 @@ fn parse_endpoint(text: &str, provider: &str) -> Option<Endpoint> {
         let Some((host, port)) = split_host_port(candidate) else {
             continue;
         };
-        let accepted = match provider {
-            "Serveo" => {
-                host.ends_with("serveo.net")
-                    || host.ends_with("serveousercontent.com")
-                    || host == "serveo.net"
-            }
-            // Direct: `<id>.a.pinggy.link`. Via Tor exit: `<id>-<exit-ip>.run.pinggy-free.link`.
-            _ => host.ends_with("pinggy.link") || host.ends_with("pinggy-free.link"),
-        };
+        // Pinggy endpoints: direct `<id>.a.pinggy.link` and via a Tor exit
+        // `<id>-<exit-ip>.run.pinggy-free.link`.
+        let accepted = host.ends_with("pinggy.link") || host.ends_with("pinggy-free.link");
         if accepted {
             return Some(Endpoint {
                 provider: provider.to_string(),
@@ -293,11 +273,6 @@ fn parse_endpoint(text: &str, provider: &str) -> Option<Endpoint> {
 /// Parse a Pinggy endpoint (`tcp://<host>.pinggy.link:<port>` style lines).
 pub fn parse_pinggy_endpoint(text: &str) -> Option<Endpoint> {
     parse_endpoint(text, PINGGY.name)
-}
-
-/// Parse a Serveo endpoint (`<host>.serveo.net:<port>` style lines).
-pub fn parse_serveo_endpoint(text: &str) -> Option<Endpoint> {
-    parse_endpoint(text, SERVEO.name)
 }
 
 fn parse_with(provider: &Provider, text: &str) -> Option<Endpoint> {
@@ -351,7 +326,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 ///
 /// `key` identifies the tunnel (usually the VPS id) so an existing tunnel
 /// for the same VPS is replaced. Attempts run in [`provider_attempts`]
-/// order (Pinggy, Pinggy retry, Serveo). The returned endpoint must only
+/// order (Pinggy, retried once). The returned endpoint must only
 /// go to the owner (DM).
 pub async fn start_tunnel(
     key: &str,
@@ -554,22 +529,12 @@ mod tests {
     }
 
     #[test]
-    fn serveo_args_have_no_server_port() {
-        let args = ssh_args("Serveo", 22022, None);
-        assert_eq!(args.last().map(String::as_str), Some("serveo.net"));
-        assert!(!args.iter().any(|a| a == "-p"));
-    }
-
-    #[test]
     fn pinggy_args_route_through_socks5_proxy_when_configured() {
         let args = ssh_args("Pinggy", 22022, Some("127.0.0.1:9050"));
         assert!(args
             .iter()
             .any(|a| a == "ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p"));
         assert!(args.iter().any(|a| a == "ConnectionAttempts=1"));
-        // Serveo never gets the proxy (its edge is reachable directly).
-        let args = ssh_args("Serveo", 22022, Some("127.0.0.1:9050"));
-        assert!(!args.iter().any(|a| a.starts_with("ProxyCommand=")));
         // No proxy configured: no ProxyCommand at all.
         let args = ssh_args("Pinggy", 22022, None);
         assert!(!args.iter().any(|a| a.starts_with("ProxyCommand=")));
@@ -602,12 +567,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_serveo_lines() {
-        let text = "Forwarding TCP traffic from foo.serveo.net:18443";
-        let ep = parse_serveo_endpoint(text).expect("serveo endpoint");
-        assert_eq!(ep.host, "foo.serveo.net");
-        assert_eq!(ep.port, 18443);
-        assert!(parse_serveo_endpoint("serveo.net is great").is_none());
+    fn serves_only_pinggy_hosts() {
+        assert!(parse_pinggy_endpoint("tcp://abc.pinggy.link:1234").is_some());
+        assert!(parse_pinggy_endpoint("serving on abc.serveo.net:1234").is_none());
+        assert!(parse_pinggy_endpoint("serveo.net is great").is_none());
     }
 
     #[test]
@@ -619,10 +582,11 @@ mod tests {
     }
 
     #[test]
-    fn attempts_are_pinggy_pinggy_serveo() {
-        // Pinggy is retried once (fresh Tor circuit) before the fallback.
+    fn attempts_are_pinggy_twice() {
+        // Pinggy is retried once (fresh Tor circuit) so one slow circuit
+        // cannot consume the whole timeout.
         let names: Vec<&str> = provider_attempts().iter().map(|p| p.name).collect();
-        assert_eq!(names, vec!["Pinggy", "Pinggy", "Serveo"]);
+        assert_eq!(names, vec!["Pinggy", "Pinggy"]);
     }
 
     #[test]

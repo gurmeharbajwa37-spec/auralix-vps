@@ -112,16 +112,60 @@ pub async fn ensure_tunnel_forward(
     let key = forward_key(vps_id, guest_port);
     if let Some(saved) = kv_get(pool, &key).await {
         if let Ok(host_port) = saved.trim().parse::<u16>() {
-            if let Ok(list) = runtime.port_list(instance_name).await {
-                if let Some(map) = list.iter().find(|m| {
-                    m.host_port == host_port && m.guest_port == guest_port && m.protocol == "tcp"
-                }) {
-                    return Ok(map.clone());
+            // Fast path: something already listens on the remembered host
+            // port (the proxy device) — do not wait on a runtime API round
+            // trip that can stall while the host database is overloaded.
+            if loopback_open(host_port).await {
+                return Ok(crate::runtime::PortMap {
+                    host_port,
+                    guest_port,
+                    protocol: "tcp".to_string(),
+                    device: format!("auralix-{host_port}-tcp"),
+                });
+            }
+            match runtime.port_list(instance_name).await {
+                Ok(list) => {
+                    if let Some(map) = list.iter().find(|m| {
+                        m.host_port == host_port
+                            && m.guest_port == guest_port
+                            && m.protocol == "tcp"
+                    }) {
+                        return Ok(map.clone());
+                    }
+                    // Confirmed stale record: clear the device best-effort,
+                    // then reallocate below.
+                    let _ = runtime.port_remove(instance_name, host_port, "tcp").await;
+                }
+                Err(e) => {
+                    // Runtime API (incus/LXD database) is temporarily
+                    // unavailable. The remembered forward already exists in
+                    // keyvals and its proxy device keeps running, so reuse it
+                    // instead of failing access.
+                    tracing::warn!(
+                        target: "network",
+                        "port_list unavailable for {}: {e}; reusing remembered forward port {}",
+                        instance_name,
+                        host_port
+                    );
+                    return Ok(crate::runtime::PortMap {
+                        host_port,
+                        guest_port,
+                        protocol: "tcp".to_string(),
+                        device: format!("auralix-{host_port}-tcp"),
+                    });
                 }
             }
-            // Stale record: clear the device best-effort, then realloc below.
-            let _ = runtime.port_remove(instance_name, host_port, "tcp").await;
         }
+    }
+    // Adopt an existing host→guest tcp forward even if its key was never
+    // stored (e.g. allocated before persistence was added) instead of
+    // leaking another host port every time.
+    let list = runtime.port_list(instance_name).await?;
+    if let Some(map) = list.into_iter().find(|m| {
+        m.guest_port == guest_port && m.protocol == "tcp" && m.device.starts_with("auralix-")
+    }) {
+        kv_set(pool, &key, &map.host_port.to_string()).await?;
+        return Ok(map);
     }
     let mut last_error = String::new();
     for candidate in 20000u16..60000 {
@@ -142,6 +186,18 @@ pub async fn ensure_tunnel_forward(
     Err(AuralixError::runtime(format!(
         "could not allocate a host port for guest port {guest_port}: {last_error}"
     )))
+}
+
+/// Whether a local TCP listener accepts connections on `host_port`.
+async fn loopback_open(host_port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(400),
+            tokio::net::TcpStream::connect(("127.0.0.1", host_port)),
+        )
+        .await,
+        Ok(Ok(_))
+    )
 }
 
 /// Remove the tunnel forward previously created for a guest port.

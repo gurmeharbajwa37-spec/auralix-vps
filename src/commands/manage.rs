@@ -6,6 +6,13 @@
 //! `&manage <vps> @user`) and get an admin-only Delete button. Every component
 //! handler re-checks ownership, so custom ids cannot be used to touch another
 //! user's VPS.
+//!
+//! The panel and every non-secret result are posted **publicly** in the
+//! channel (all button/select replies update the original panel message
+//! in place), so everyone present can follow along. Secrets — SSH
+//! passwords/addresses, SSHX links, tunnel endpoints — are never placed
+//! on these cards and still go by DM only. Only refusals to non-owners
+//! are ephemeral (they are not panel output).
 
 use poise::serenity_prelude as serenity;
 
@@ -440,9 +447,9 @@ fn fail_card(data: &Data, vps_id: &str, title: &str, err: &AuralixError) -> ui::
         .components(vec![ui::components::manage_back_row(vps_id)])
 }
 
-/// Show a private failure card. When `deferred` is true the ephemeral
-/// interaction response was already deferred, so edit that response;
-/// otherwise send a fresh ephemeral card.
+/// Show a public failure card on the panel message. When `deferred` is
+/// true a busy card already replaced the panel, so edit it in place;
+/// otherwise replace the panel with the failure card directly.
 async fn fail_notice(
     ctx: &InteractionCtx,
     vps_id: &str,
@@ -452,9 +459,9 @@ async fn fail_notice(
 ) {
     let card = fail_card(&ctx.data, vps_id, title, err);
     if deferred {
-        ctx.edit_private(card).await;
+        ctx.edit_public(card).await;
     } else {
-        ctx.respond_private(card).await;
+        ctx.respond_public(card).await;
     }
 }
 
@@ -474,7 +481,7 @@ pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
             .await;
         return Ok(());
     }
-    ctx.begin_private(ui::busy(
+    ctx.begin_public(ui::busy(
         "manage",
         &ctx.data.config.brand,
         "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
@@ -483,7 +490,7 @@ pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
     ))
     .await;
     let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-    ctx.edit_private(panel_card(&ctx.data, &actor, &live, missing))
+    ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing))
         .await;
     Ok(())
 }
@@ -506,7 +513,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
 
     match action {
         "refresh" => {
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F504} Refreshing panel\u{2026}",
@@ -515,7 +522,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ))
             .await;
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-            ctx.edit_private(panel_card(&ctx.data, &actor, &live, missing))
+            ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing))
                 .await;
         }
         "start" | "stop" | "restart" => {
@@ -542,7 +549,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     "Restarting the instance and waiting for it to come back.",
                 ),
             };
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 busy_title,
@@ -554,7 +561,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 Ok(updated) => {
                     audit(ctx, label, &updated.name, "").await;
                     let (live, missing) = refreshed(&ctx.data, &updated).await;
-                    ctx.edit_private(panel_card(&ctx.data, &actor, &live, missing))
+                    ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing))
                         .await;
                 }
                 Err(e) => fail_notice(ctx, &vps_row.id, &format!("{verb} failed"), &e, true).await,
@@ -579,7 +586,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     )
                 })
                 .components(ui::components::manage_reinstall_confirm_rows(&vps_row.id));
-            ctx.respond_private(card).await;
+            ctx.respond_public(card).await;
         }
         "reinstallgo" => {
             let is_kvm = match ctx.data.runtimes.for_node(&vps_row.node) {
@@ -619,7 +626,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     ui::components::manage_os_select(&vps_row.id, &images),
                     ui::components::manage_back_row(&vps_row.id),
                 ]);
-            ctx.respond_private(card).await;
+            ctx.respond_public(card).await;
         }
         "oselect" => {
             let Some(selected) = selected_string(ctx) else {
@@ -640,7 +647,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .await;
                 return Ok(());
             }
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F4BF} Reinstalling\u{2026}",
@@ -680,13 +687,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         "Reinstall complete",
                         &desc,
                     );
-                    ctx.edit_private(card).await;
+                    ctx.edit_public(card).await;
                 }
                 Err(e) => fail_notice(ctx, &vps_row.id, "Reinstall failed", &e, true).await,
             }
         }
         "ssh" => {
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F511} Preparing SSH access\u{2026}",
@@ -761,7 +768,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             vps_row.name
                         ),
                     );
-                    ctx.edit_private(card).await;
+                    ctx.edit_public(card).await;
                 }
                 Ok(Some(token)) => {
                     let desc = format!(
@@ -781,13 +788,13 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             )
                         })
                         .components(rows);
-                    ctx.edit_private(card).await;
+                    ctx.edit_public(card).await;
                 }
                 Err(e) => fail_notice(ctx, &vps_row.id, "SSH failed", &e, true).await,
             }
         }
         "sshx" => {
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F310} Starting SSHX web terminal\u{2026}",
@@ -832,7 +839,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                     vps_row.name
                                 ),
                             );
-                            ctx.edit_private(card).await;
+                            ctx.edit_public(card).await;
                         }
                         Ok(Some(token)) => {
                             let desc = format!(
@@ -853,7 +860,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                     )
                                 })
                                 .components(rows);
-                            ctx.edit_private(card).await;
+                            ctx.edit_public(card).await;
                         }
                         Err(e) => {
                             fail_notice(ctx, &vps_row.id, "SSHX failed", &e, true).await;
@@ -881,7 +888,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     "Tunnel unavailable",
                     &desc,
                 );
-                ctx.respond_private(card).await;
+                ctx.respond_public(card).await;
                 return Ok(());
             }
             let ports = crate::network::ports::list_ports(ctx.data.db.pool(), &vps_row.id)
@@ -922,7 +929,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     ui::components::manage_pinggy_select(&vps_row.id, &options),
                     ui::components::manage_back_row(&vps_row.id),
                 ]);
-            ctx.respond_private(card).await;
+            ctx.respond_public(card).await;
         }
         "pinggypick" => {
             let Some(raw) = selected_string(ctx) else {
@@ -996,7 +1003,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             } else {
                 "\u{1F517} Connecting Pinggy tunnel\u{2026}"
             };
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 busy_title,
@@ -1062,7 +1069,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 },
                                 &desc,
                             );
-                            ctx.edit_private(card).await;
+                            ctx.edit_public(card).await;
                         }
                         Ok(Some(token)) => {
                             let desc = format!(
@@ -1084,7 +1091,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                     )
                                 })
                                 .components(rows);
-                            ctx.edit_private(card).await;
+                            ctx.edit_public(card).await;
                         }
                         Err(e) => {
                             fail_notice(ctx, &vps_row.id, "Tunnel failed", &e, true).await;
@@ -1095,7 +1102,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
         }
         "status" => {
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F4CA} Loading status\u{2026}",
@@ -1146,10 +1153,10 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 &format!("\u{1F4CA} VPS status \u{2022} {}", live.name),
                 &desc,
             );
-            ctx.edit_private(card).await;
+            ctx.edit_public(card).await;
         }
         "health" => {
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F49A} Loading health\u{2026}",
@@ -1192,7 +1199,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 &format!("\u{1F49A} Health \u{2022} {}", live.name),
                 &desc,
             );
-            ctx.edit_private(card).await;
+            ctx.edit_public(card).await;
         }
         "delete" => {
             if !is_admin {
@@ -1215,7 +1222,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     )
                 })
                 .components(ui::components::manage_delete_confirm_rows(&vps_row.id));
-            ctx.respond_private(card).await;
+            ctx.respond_public(card).await;
         }
         "deletego" => {
             if !is_admin {
@@ -1223,7 +1230,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .await;
                 return Ok(());
             }
-            ctx.begin_private(ui::busy(
+            ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
                 "\u{1F5D1}\u{FE0F} Deleting\u{2026}",
@@ -1256,7 +1263,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             &ctx.data.config.brand,
                         )
                     });
-                    ctx.edit_private(card).await;
+                    ctx.edit_public(card).await;
                 }
                 Err(e) => fail_notice(ctx, &vps_row.id, "Delete failed", &e, true).await,
             }

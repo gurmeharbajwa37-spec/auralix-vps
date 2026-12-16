@@ -204,6 +204,21 @@ impl InteractionCtx {
             .edit_message(&self.serenity.http, self.interaction.message.id, edit)
             .await;
     }
+
+    /// Replace the source message with a public (channel-visible) card.
+    /// Public counterpart of [`Self::respond_private`], used by the
+    /// `&manage` panel so everyone in the channel can follow along;
+    /// secrets are never placed on these cards (they go by DM only).
+    pub async fn respond_public(&self, card: ui::Card) {
+        self.update_with(card).await;
+    }
+
+    /// Edit the source message in place after [`Self::begin_public`] (or
+    /// [`Self::respond_public`]) already produced the initial response.
+    /// Public counterpart of [`Self::edit_private`].
+    pub async fn edit_public(&self, card: ui::Card) {
+        self.edit_message_with(card).await;
+    }
 }
 
 /// Route a component interaction to its handler.
@@ -354,24 +369,35 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
             "a few seconds",
         ),
     };
-    ctx.begin_private(ui::busy(
+    // The Manage button opens the public &manage panel in place on the
+    // source (channel-visible) message; the other card actions stay
+    // ephemeral as before.
+    let busy_card = ui::busy(
         "vps",
         &ctx.data.config.brand,
         busy_title,
         &format!("**{vps_name}** \u{2014} {busy_desc}"),
         busy_estimate,
-    ))
-    .await;
+    );
+    if action == "manage" {
+        ctx.begin_public(busy_card).await;
+    } else {
+        ctx.begin_private(busy_card).await;
+    }
 
     let Some(vps) = crate::vps::repo::get(ctx.data.db.pool(), vps_name).await? else {
-        ctx.edit_private(ui::error(
+        let card = ui::error(
             "vps",
             &ctx.data.config.brand,
             &format!("VPS '{vps_name}' no longer exists"),
             "Check `&myvps` for your current instances.",
             "AUR-E-404",
-        ))
-        .await;
+        );
+        if action == "manage" {
+            ctx.edit_public(card).await;
+        } else {
+            ctx.edit_private(card).await;
+        }
         return Ok(());
     };
 
@@ -409,7 +435,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
     match action {
         "manage" => {
             let card = crate::commands::manage::open_card(&ctx.data, ctx.user(), &vps).await;
-            ctx.edit_private(card).await;
+            ctx.edit_public(card).await;
         }
         "snapshot" => match crate::vps::snapshot_create(
             &ctx.data.db,

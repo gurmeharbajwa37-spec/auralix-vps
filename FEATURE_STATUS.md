@@ -9,7 +9,7 @@ Status key: **done** (implemented + tested), **partial** (works with noted limit
 |---|---|---|
 | create (alias: deploy) | done | guided flow: resources → node select → container/VM → OS select → background deploy; new VPS names follow the target owner's Discord username (numbered on collisions); quota gates, persisted job, DM delivery |
 | deploy-status | done | reads the persistent job queue |
-| manage | done | unified button panel (start/stop/restart/reinstall with confirm → OS picker, SSH/SSHX/Pinggy/status/health); button responses are private/ephemeral to the pressing user; owner-only, admins may target another user and get a confirm-gated Delete button; no address/IP shown on cards |
+| manage | done | unified button panel (start/stop/restart/reinstall with confirm → OS picker, SSH/SSHX/Tunnel/status/health); panel and all non-secret button results are posted **publicly** in-channel (updates replace the original panel message); secrets (SSH/tunnel addresses, passwords, SSHX links) still DM-only and never shown on cards; owner/admin re-checked on every press (non-owner refusals are ephemeral); admins may target another user and get a confirm-gated Delete button |
 | delete-vps | done | confirm button, runtime delete + soft delete, audit |
 | start / stop / restart-vps | done | lifecycle with DB sync + button actions on cards |
 | stop-vps-all | done | owner-only, typed `confirm` or button |

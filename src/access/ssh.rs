@@ -97,7 +97,7 @@ const SSH_SETUP_SCRIPT: &str = r#"
 if command -v sshd >/dev/null 2>&1 || [ -x /usr/sbin/sshd ]; then
   echo present
 elif command -v apt-get >/dev/null 2>&1; then
-  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server
 elif command -v apk >/dev/null 2>&1; then
   apk add --no-cache openssh
 elif command -v dnf >/dev/null 2>&1; then
@@ -146,6 +146,12 @@ pub async fn local_ssh_answers(host_port: u16) -> bool {
     )
 }
 
+/// Whether the guest setup script reported success. Must match the exact
+/// `READY` line: `NOTREADY` also contains the substring `READY`.
+fn setup_reported_ready(stdout: &str) -> bool {
+    stdout.lines().any(|line| line.trim() == "READY")
+}
+
 /// Make sure an SSH server is installed, configured for root password login
 /// and listening inside the guest (required for Termius via a direct
 /// public address or a tunnel). Idempotent. Retries once because the
@@ -157,11 +163,17 @@ pub async fn ensure_ssh_server(runtime: &dyn crate::runtime::VmRuntime, vps: &Vp
     }
     let mut last_error: Option<crate::errors::AuralixError> = None;
     for attempt in 0..2 {
+        // Installing OpenSSH on a first boot can be slow on loaded hosts;
+        // give the setup script its own generous budget.
         match runtime
-            .exec(&vps.name, &["sh", "-c", SSH_SETUP_SCRIPT])
+            .exec_timeout(
+                &vps.name,
+                &["sh", "-c", SSH_SETUP_SCRIPT],
+                std::time::Duration::from_secs(600),
+            )
             .await
         {
-            Ok(out) if out.stdout.contains("READY") => return Ok(()),
+            Ok(out) if setup_reported_ready(&out.stdout) => return Ok(()),
             Ok(out) => {
                 last_error = Some(crate::errors::AuralixError::runtime(format!(
                     "SSH server is not listening inside {} after setup: {}",
@@ -271,6 +283,15 @@ mod tests {
         .await
         .unwrap();
         ensure_ssh_server(&rt, &vps()).await.unwrap();
+    }
+
+    #[test]
+    fn setup_ready_requires_exact_line() {
+        assert!(setup_reported_ready("present\nREADY\n"));
+        assert!(setup_reported_ready("  READY  \r\n"));
+        assert!(!setup_reported_ready("present\nNOTREADY\n"));
+        assert!(!setup_reported_ready("READYX\n"));
+        assert!(!setup_reported_ready(""));
     }
 
     #[test]

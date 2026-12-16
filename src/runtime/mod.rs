@@ -167,6 +167,14 @@ pub trait VmRuntime: Send + Sync {
     /// Execute a command inside the instance with stdin data.
     async fn exec_stdin(&self, name: &str, argv: &[&str], stdin: &str) -> Result<Output>;
 
+    /// Execute a command with an explicit timeout. Backends that can run
+    /// commands without the runtime API may honour it; the default forwards
+    /// to [`Self::exec`] for simpler backends.
+    async fn exec_timeout(&self, name: &str, argv: &[&str], timeout: Duration) -> Result<Output> {
+        let _ = timeout;
+        self.exec(name, argv).await
+    }
+
     /// Set a user's password inside the instance.
     async fn set_password(&self, name: &str, user: &str, password: &str) -> Result<()>;
 

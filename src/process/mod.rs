@@ -70,11 +70,15 @@ pub async fn run_with_stdin(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        // Isolate each child in its own process group so a timeout can kill
+        // descendants too (nsenter/forked helpers, apt, ssh children, ...).
+        .process_group(0);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| AuralixError::Process(bin.to_string(), format!("failed to start: {e}")))?;
+    let child_pid = child.id();
 
     if let Some(payload) = stdin {
         if let Some(mut stdin_handle) = child.stdin.take() {
@@ -92,10 +96,24 @@ pub async fn run_with_stdin(
             timed_out: false,
         }),
         Ok(Err(e)) => Err(AuralixError::Process(bin.to_string(), e.to_string())),
-        Err(_) => Err(AuralixError::Process(
-            bin.to_string(),
-            format!("timed out after {}s", timeout.as_secs()),
-        )),
+        Err(_) => {
+            // Kill the whole process group, including descendants that may
+            // have outlived the direct child (e.g. nsenter's forked child).
+            if let Some(pid) = child_pid {
+                let pgid = format!("-{pid}");
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &pgid])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .await;
+            }
+            Err(AuralixError::Process(
+                bin.to_string(),
+                format!("timed out after {}s", timeout.as_secs()),
+            ))
+        }
     }
 }
 

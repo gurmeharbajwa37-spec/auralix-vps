@@ -316,6 +316,7 @@ pub(crate) async fn open_tunnel(
         rt.as_ref(),
         &row.id,
         &row.name,
+        row.ip.as_deref(),
         guest_port,
     )
     .await?;
@@ -348,6 +349,9 @@ pub(crate) async fn open_tunnel(
             }
         }
         if !ok {
+            // Do not leave a host forwarder holding a port for an instance
+            // that is stopped/unreachable.
+            crate::network::ports::stop_host_forward(map.host_port);
             return Err(crate::errors::AuralixError::runtime(format!(
                 "SSH is not answering inside {} — start the VPS first (`&start`), then try again",
                 row.name
@@ -1782,8 +1786,8 @@ mod tests {
             )),
             card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
         };
-        // Both of daman-jot's VPSes must yield a reachable SSH endpoint.
-        for name in ["daman-jot-vps", "daman-jot-vps-2"] {
+        // The owning user's current VPS must yield a reachable SSH endpoint.
+        for name in ["daman-jot-vps-3"] {
             let row = crate::vps::repo::get(data.db.pool(), name)
                 .await
                 .unwrap()

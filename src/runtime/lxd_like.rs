@@ -50,6 +50,66 @@ impl LxdLikeRuntime {
         self.timeout
     }
 
+    /// Run a command inside an instance. For running Incus containers prefer
+    /// `nsenter` into the container's namespaces when its host PID is visible,
+    /// bypassing incusd's database entirely; fall back to the runtime CLI for
+    /// VMs, stopped instances, other backends, or if nsenter itself fails.
+    async fn exec_inner(
+        &self,
+        name: &str,
+        argv: &[&str],
+        stdin: &str,
+        timeout: Duration,
+    ) -> Result<Output> {
+        if self.kind == RuntimeKind::Incus {
+            if let Some(init_pid) = container_init_pid(name) {
+                let pid = init_pid.to_string();
+                let root_arg = format!("--root=/proc/{init_pid}/root");
+                let mut args: Vec<&str> = vec![
+                    "-t",
+                    &pid,
+                    "-m",
+                    "-u",
+                    "-i",
+                    "-n",
+                    "-p",
+                    "--preserve-credentials",
+                    &root_arg,
+                    "--wd=/",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "cd / && exec \"$@\"",
+                    "sh",
+                ];
+                args.extend_from_slice(argv);
+                match process::run_with_stdin("nsenter", &args, Some(stdin), timeout).await {
+                    Ok(out) if !(!out.ok() && out.stderr.trim_start().starts_with("nsenter:")) => {
+                        return Ok(strip_getcwd_warning(out));
+                    }
+                    Ok(out) => {
+                        tracing::warn!(
+                            target: "runtime",
+                            "nsenter exec failed for {name}: {}",
+                            out.tail(200)
+                        );
+                    }
+                    Err(e) => {
+                        // A timed-out command may already have run/modified the
+                        // guest; never replay it through a second backend.
+                        if e.to_string().contains("timed out") {
+                            return Err(e);
+                        }
+                        tracing::warn!(target: "runtime", "nsenter exec error for {name}: {e}");
+                    }
+                }
+            }
+        }
+        let mut args: Vec<&str> = vec!["exec", name, "--"];
+        args.extend_from_slice(argv);
+        process::run_with_stdin(&self.bin, &args, Some(stdin), timeout).await
+    }
+
     async fn run(&self, args: &[&str]) -> Result<Output> {
         let out = process::run(&self.bin, args, self.t()).await?;
         if !out.ok() {
@@ -174,6 +234,71 @@ impl LxdLikeRuntime {
             .into_iter()
             .find(|p| std::path::Path::new(p).is_dir())
     }
+}
+
+/// Locate the init PID of a running Incus/LXD container by scanning /proc
+/// for its `[lxc monitor]` process and taking its first child. This lets
+/// exec fall back to `nsenter` when the runtime's dqlite database is timing
+/// out under host load while the container itself is healthy.
+fn container_init_pid(name: &str) -> Option<u32> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&raw);
+        let trimmed = text.trim_end_matches('\0');
+        let Some(rest) = trimmed.strip_prefix("[lxc monitor]") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let Some((containers_path, monitor_name)) = rest.rsplit_once(' ') else {
+            continue;
+        };
+        if monitor_name != name || !containers_path.ends_with("/containers") {
+            continue;
+        }
+        if !(containers_path.starts_with("/var/lib/incus/") || containers_path.contains("/lxd/")) {
+            continue;
+        }
+        let Ok(children) = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        else {
+            continue;
+        };
+        if let Some(child) = children
+            .split_whitespace()
+            .find_map(|s| s.parse::<u32>().ok())
+        {
+            return Some(child);
+        }
+    }
+    None
+}
+
+/// Drop the harmless getcwd warning nsenter's wrapper shell prints when the
+/// inherited host cwd is outside the container root.
+fn strip_getcwd_warning(mut out: Output) -> Output {
+    const WARN: &str = "sh: 0: getcwd() failed: No such file or directory\n";
+    if let Some(rest) = out.stderr.strip_prefix(WARN) {
+        out.stderr = rest.to_string();
+    } else if out.stderr.trim() == WARN.trim() {
+        out.stderr.clear();
+    }
+    out
 }
 
 /// Hard timeout for a single metrics exec. The runtime-wide timeout
@@ -397,9 +522,11 @@ impl VmRuntime for LxdLikeRuntime {
     }
 
     async fn exec_stdin(&self, name: &str, argv: &[&str], stdin: &str) -> Result<Output> {
-        let mut args: Vec<&str> = vec!["exec", name, "--"];
-        args.extend_from_slice(argv);
-        process::run_with_stdin(&self.bin, &args, Some(stdin), self.t()).await
+        self.exec_inner(name, argv, stdin, self.t()).await
+    }
+
+    async fn exec_timeout(&self, name: &str, argv: &[&str], timeout: Duration) -> Result<Output> {
+        self.exec_inner(name, argv, "", timeout).await
     }
 
     async fn set_password(&self, name: &str, user: &str, password: &str) -> Result<()> {
@@ -472,8 +599,9 @@ impl VmRuntime for LxdLikeRuntime {
         // previous seven sequential host-side execs — the main source of
         // "the bot is slow to answer &manage" latency under host load.
         let script = Self::metrics_script();
-        let args: Vec<&str> = vec!["exec", name, "--", "sh", "-c", &script];
-        let out = process::run(&self.bin, &args, METRICS_TIMEOUT).await?;
+        let out = self
+            .exec_inner(name, &["sh", "-c", &script], "", METRICS_TIMEOUT)
+            .await?;
         if !out.ok() {
             let detail = self.redactor.scrub(&out.tail(300));
             return Err(AuralixError::Process(self.bin.clone(), detail));

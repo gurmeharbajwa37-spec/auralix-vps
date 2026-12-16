@@ -240,11 +240,20 @@ async fn refreshed(data: &Data, v: &Vps) -> (Vps, bool) {
     let Ok(rt) = data.runtimes.for_node(&v.node) else {
         return (v.clone(), false);
     };
-    let (info, metrics) = tokio::join!(rt.info(&v.name), rt.metrics(&v.name));
+    // Never let a stalled runtime API block the manage panel: fall back to
+    // the stored row when live info/metrics do not answer promptly.
+    let (info, metrics) = tokio::join!(
+        tokio::time::timeout(std::time::Duration::from_secs(4), rt.info(&v.name)),
+        tokio::time::timeout(std::time::Duration::from_secs(6), rt.metrics(&v.name)),
+    );
+    let info = match info {
+        Ok(result) => result,
+        Err(_) => Err(AuralixError::runtime("runtime info timed out")),
+    };
     let missing = matches!(info, Err(AuralixError::NotFound(_)));
     let live = match metrics {
-        Ok(m) => vps::with_metrics(v, m),
-        Err(_) => v.clone(),
+        Ok(Ok(m)) => vps::with_metrics(v, m),
+        _ => v.clone(),
     };
     (live, missing)
 }

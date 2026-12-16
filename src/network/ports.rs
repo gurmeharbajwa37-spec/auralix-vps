@@ -1,7 +1,13 @@
 //! Port forwarding management with validation and DB persistence.
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
+
 use sqlx::SqlitePool;
 
+use crate::config::RuntimeKind;
 use crate::errors::{AuralixError, Result};
 use crate::runtime::VmRuntime;
 use crate::security::validation;
@@ -98,30 +104,185 @@ async fn kv_set(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// An in-process host TCP forwarder for one host port. Used as a fallback
+/// when the runtime API is unavailable: it copies bytes directly between a
+/// host listener and the guest's address without touching the runtime
+/// database.
+struct HostForward {
+    owner: String,
+    target: Arc<RwLock<SocketAddr>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+fn host_forwards() -> &'static Mutex<HashMap<u16, HostForward>> {
+    static HOST_FORWARDS: OnceLock<Mutex<HashMap<u16, HostForward>>> = OnceLock::new();
+    HOST_FORWARDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lock_forwards() -> std::sync::MutexGuard<'static, HashMap<u16, HostForward>> {
+    match host_forwards().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn synthetic_map(host_port: u16, guest_port: u16) -> crate::runtime::PortMap {
+    crate::runtime::PortMap {
+        host_port,
+        guest_port,
+        protocol: "tcp".to_string(),
+        device: format!("auralix-{host_port}-tcp"),
+    }
+}
+
+async fn resolve_guest(host: &str, guest_port: u16) -> Option<SocketAddr> {
+    let host = host.trim().trim_matches(['[', ']']);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Some(SocketAddr::new(ip, guest_port));
+    }
+    let addrs = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((host, guest_port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    addrs.into_iter().next()
+}
+
+/// Ensure `host_port` accepts TCP connections and relays them to `target`.
+/// Reuses an existing forwarder owned by the same VPS/guest-port pair.
+async fn ensure_host_forward(
+    owner: &str,
+    host_port: u16,
+    target: SocketAddr,
+) -> std::io::Result<()> {
+    {
+        let mut map = lock_forwards();
+        if let Some(existing) = map.get(&host_port) {
+            if !existing.handle.is_finished() {
+                if existing.owner != owner {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AddrInUse,
+                        "port already owned by another forwarder",
+                    ));
+                }
+                match existing.target.write() {
+                    Ok(mut guard) => *guard = target,
+                    Err(poisoned) => *poisoned.into_inner() = target,
+                }
+                return Ok(());
+            }
+            map.remove(&host_port);
+        }
+    }
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", host_port)).await?;
+    let shared = Arc::new(RwLock::new(target));
+    let task_target = Arc::clone(&shared);
+    let handle = tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((mut inbound, _peer)) => {
+                    let target = match task_target.read() {
+                        Ok(guard) => *guard,
+                        Err(poisoned) => *poisoned.into_inner(),
+                    };
+                    tokio::spawn(async move {
+                        let Ok(Ok(mut outbound)) = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            tokio::net::TcpStream::connect(target),
+                        )
+                        .await
+                        else {
+                            return;
+                        };
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        target: "network",
+                        "host forward accept error on {host_port}: {e}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    });
+    let mut map = lock_forwards();
+    if let Some(old) = map.insert(
+        host_port,
+        HostForward {
+            owner: owner.to_string(),
+            target: shared,
+            handle,
+        },
+    ) {
+        old.handle.abort();
+    }
+    Ok(())
+}
+
+/// Stop and forget an in-process host forwarder (never touches runtime devices).
+pub fn stop_host_forward(host_port: u16) {
+    let mut map = lock_forwards();
+    if let Some(existing) = map.remove(&host_port) {
+        existing.handle.abort();
+    }
+}
+
+async fn forward_on_free_port(owner: &str, target: SocketAddr) -> Result<u16> {
+    for candidate in 20000u16..60000 {
+        if let Ok(()) = ensure_host_forward(owner, candidate, target).await {
+            return Ok(candidate);
+        }
+    }
+    Err(AuralixError::runtime(
+        "could not allocate a local host port for the tunnel forward",
+    ))
+}
+
 /// Ensure a host→guest TCP forward exists for tunnel use (e.g. Termius SSH:
 /// a free high host port mapped to guest port 22, which same-number user
 /// port forwarding cannot reach). The chosen host port is remembered in
 /// keyvals so later tunnel starts reuse the same forward.
+///
+/// When `guest_host` is known this prefers an in-process host TCP forwarder
+/// (reusing an already-listening remembered port), so tunnel/SSH access keeps
+/// working even when the runtime's database is transiently unavailable.
 pub async fn ensure_tunnel_forward(
     pool: &SqlitePool,
     runtime: &dyn VmRuntime,
     vps_id: &str,
     instance_name: &str,
+    guest_host: Option<&str>,
     guest_port: u16,
 ) -> Result<crate::runtime::PortMap> {
     let key = forward_key(vps_id, guest_port);
+    let owner = format!("{vps_id}:{guest_port}");
+    let usable_host = runtime.kind() != RuntimeKind::Mock;
     if let Some(saved) = kv_get(pool, &key).await {
         if let Ok(host_port) = saved.trim().parse::<u16>() {
             // Fast path: something already listens on the remembered host
-            // port (the proxy device) — do not wait on a runtime API round
-            // trip that can stall while the host database is overloaded.
+            // port (the proxy device or our forwarder) — do not wait on a
+            // runtime API round trip that can stall while the host database
+            // is overloaded.
             if loopback_open(host_port).await {
-                return Ok(crate::runtime::PortMap {
-                    host_port,
-                    guest_port,
-                    protocol: "tcp".to_string(),
-                    device: format!("auralix-{host_port}-tcp"),
-                });
+                return Ok(synthetic_map(host_port, guest_port));
+            }
+            if usable_host {
+                if let Some(target) = match guest_host {
+                    Some(host) => resolve_guest(host, guest_port).await,
+                    None => None,
+                } {
+                    if ensure_host_forward(&owner, host_port, target).await.is_ok() {
+                        return Ok(synthetic_map(host_port, guest_port));
+                    }
+                    if let Ok(port) = forward_on_free_port(&owner, target).await {
+                        kv_set(pool, &key, &port.to_string()).await?;
+                        return Ok(synthetic_map(port, guest_port));
+                    }
+                }
             }
             match runtime.port_list(instance_name).await {
                 Ok(list) => {
@@ -147,12 +308,26 @@ pub async fn ensure_tunnel_forward(
                         instance_name,
                         host_port
                     );
-                    return Ok(crate::runtime::PortMap {
-                        host_port,
-                        guest_port,
-                        protocol: "tcp".to_string(),
-                        device: format!("auralix-{host_port}-tcp"),
-                    });
+                    return Ok(synthetic_map(host_port, guest_port));
+                }
+            }
+        }
+    }
+    if usable_host {
+        if let Some(target) = match guest_host {
+            Some(host) => resolve_guest(host, guest_port).await,
+            None => None,
+        } {
+            match forward_on_free_port(&owner, target).await {
+                Ok(port) => {
+                    kv_set(pool, &key, &port.to_string()).await?;
+                    return Ok(synthetic_map(port, guest_port));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        target: "network",
+                        "host forward fallback failed for {instance_name}: {e}; trying runtime proxy"
+                    );
                 }
             }
         }
@@ -211,6 +386,7 @@ pub async fn remove_tunnel_forward(
     let key = forward_key(vps_id, guest_port);
     if let Some(saved) = kv_get(pool, &key).await {
         if let Ok(host_port) = saved.trim().parse::<u16>() {
+            stop_host_forward(host_port);
             let _ = runtime.port_remove(instance_name, host_port, "tcp").await;
         }
     }
@@ -343,13 +519,13 @@ mod tests {
         let p = pool().await;
         let rt = runtime();
         make_instance(&rt).await;
-        let map = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+        let map = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", None, 22)
             .await
             .unwrap();
         assert_eq!(map.guest_port, 22);
         assert!(map.host_port >= 20000);
         // Reused on the second call.
-        let again = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+        let again = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", None, 22)
             .await
             .unwrap();
         assert_eq!(again.host_port, map.host_port);
@@ -358,10 +534,58 @@ mod tests {
             .await
             .unwrap();
         assert!(rt.port_list("web-1").await.unwrap().is_empty());
-        let fresh = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", 22)
+        let fresh = ensure_tunnel_forward(&p, rt.as_ref(), "vps-1", "web-1", None, 22)
             .await
             .unwrap();
         assert_eq!(fresh.guest_port, 22);
+    }
+
+    #[tokio::test]
+    async fn host_forward_relays_bytes_without_runtime() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Tiny echo server standing in for the guest sshd.
+        let echo = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = echo.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 32];
+                    if let Ok(n) = stream.read(&mut buf).await {
+                        if n > 0 {
+                            let _ = stream.write_all(&buf[..n]).await;
+                        }
+                    }
+                });
+            }
+        });
+        let target: SocketAddr = format!("127.0.0.1:{echo_port}").parse().unwrap();
+        let probe = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let host_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        ensure_host_forward("vps-test:22", host_port, target)
+            .await
+            .unwrap();
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", host_port))
+            .await
+            .unwrap();
+        client.write_all(b"ping").await.unwrap();
+        let mut got = [0u8; 4];
+        client.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"ping");
+        // A different VPS cannot hijack the same port.
+        assert!(ensure_host_forward("vps-other:22", host_port, target)
+            .await
+            .is_err());
+        stop_host_forward(host_port);
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", host_port))
+            .await
+            .is_err());
     }
 
     #[test]

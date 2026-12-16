@@ -790,7 +790,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         "I could not DM you the connection details for **{}**, so I did not post the secret here.\n\nEnable **Direct messages from server members** in your privacy settings, then press **Retry DM**.",
                         vps_row.name
                     );
-                    let mut rows = ui::components::manage_action_rows(&vps_row.id, is_admin);
+                    let mut rows = vec![ui::components::manage_action_tools_row(&vps_row.id)];
                     rows.push(ui::components::retry_dm_row(&token));
                     let card = ui::Card::new()
                         .embed(|_e| {
@@ -862,7 +862,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 vps_row.name
                             );
                             let mut rows =
-                                ui::components::manage_action_rows(&vps_row.id, is_admin);
+                                vec![ui::components::manage_action_tools_row(&vps_row.id)];
                             rows.push(ui::components::retry_dm_row(&token));
                             let card = ui::Card::new()
                                 .embed(|_e| {
@@ -1093,7 +1093,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 vps_row.name
                             );
                             let mut rows =
-                                ui::components::manage_action_rows(&vps_row.id, is_admin);
+                                vec![ui::components::manage_action_tools_row(&vps_row.id)];
                             rows.push(ui::components::retry_dm_row(&token));
                             let card = ui::Card::new()
                                 .embed(|_e| {

@@ -9,6 +9,10 @@ use poise::serenity_prelude as serenity;
 pub const MAX_ROWS: usize = 5;
 /// Maximum buttons per row.
 pub const MAX_BUTTONS: usize = 5;
+/// Buttons per row used by this bot. Discord squeezes button labels (showing
+/// "Rest…", "Delet…") when five text+emoji buttons share one row on narrow
+/// clients, so cap rows at three for full labels.
+pub const COMFY_BUTTONS: usize = 3;
 
 /// Number of pages for `total` items with `per_page` per page.
 pub fn page_count(total: usize, per_page: usize) -> usize {
@@ -31,25 +35,30 @@ pub fn pagination_row(view: &str, page: usize, total_pages: usize) -> serenity::
     serenity::CreateActionRow::Buttons(vec![prev, next])
 }
 
-/// Standard action row shown on a VPS card.
-pub fn vps_action_row(vps_id: &str) -> serenity::CreateActionRow {
-    serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:vps:start:{vps_id}"))
-            .label("\u{25B6}\u{FE0F} Start")
-            .style(serenity::ButtonStyle::Success),
-        serenity::CreateButton::new(format!("aur:vps:stop:{vps_id}"))
-            .label("\u{23F9}\u{FE0F} Stop")
-            .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:vps:restart:{vps_id}"))
-            .label("\u{1F501} Restart")
-            .style(serenity::ButtonStyle::Primary),
-        serenity::CreateButton::new(format!("aur:vps:manage:{vps_id}"))
-            .label("\u{2699}\u{FE0F} Manage")
-            .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:vps:snapshot:{vps_id}"))
-            .label("\u{1F4F8} Snapshot")
-            .style(serenity::ButtonStyle::Secondary),
-    ])
+/// Standard action rows shown on a VPS card. Split over two rows so every
+/// label renders in full instead of being squeezed to "Sna…"/"Man…".
+pub fn vps_action_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
+    vec![
+        serenity::CreateActionRow::Buttons(vec![
+            serenity::CreateButton::new(format!("aur:vps:start:{vps_id}"))
+                .label("\u{25B6}\u{FE0F} Start")
+                .style(serenity::ButtonStyle::Success),
+            serenity::CreateButton::new(format!("aur:vps:stop:{vps_id}"))
+                .label("\u{23F9}\u{FE0F} Stop")
+                .style(serenity::ButtonStyle::Secondary),
+            serenity::CreateButton::new(format!("aur:vps:restart:{vps_id}"))
+                .label("\u{1F501} Restart")
+                .style(serenity::ButtonStyle::Primary),
+        ]),
+        serenity::CreateActionRow::Buttons(vec![
+            serenity::CreateButton::new(format!("aur:vps:manage:{vps_id}"))
+                .label("\u{2699}\u{FE0F} Manage")
+                .style(serenity::ButtonStyle::Secondary),
+            serenity::CreateButton::new(format!("aur:vps:snapshot:{vps_id}"))
+                .label("\u{1F4F8} Snapshot")
+                .style(serenity::ButtonStyle::Secondary),
+        ]),
+    ]
 }
 
 /// Dashboard refresh row.
@@ -159,6 +168,8 @@ pub fn create_cancel_row(token: &str) -> serenity::CreateActionRow {
 /// Action rows for the `&manage` panel. The destructive Delete button is only
 /// included for bot admins.
 pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::CreateActionRow> {
+    // At most three buttons per row: five squeezed rows truncate labels to
+    // "Rest…"/"Reins…"/"Delet…" on mobile and narrow desktop windows.
     let power = serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:start:{vps_id}"))
             .label("\u{25B6}\u{FE0F} Start")
@@ -169,6 +180,8 @@ pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::C
         serenity::CreateButton::new(format!("aur:manage:restart:{vps_id}"))
             .label("\u{1F501} Restart")
             .style(serenity::ButtonStyle::Primary),
+    ]);
+    let maintenance = serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:reinstall:{vps_id}"))
             .label("\u{1F4BF} Reinstall")
             .style(serenity::ButtonStyle::Secondary),
@@ -186,6 +199,8 @@ pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::C
         serenity::CreateButton::new(format!("aur:manage:pinggy:{vps_id}"))
             .label("\u{1F517} Tunnel")
             .style(serenity::ButtonStyle::Secondary),
+    ]);
+    let info = serenity::CreateActionRow::Buttons(vec![
         serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
             .label("\u{1F4CA} Status")
             .style(serenity::ButtonStyle::Secondary),
@@ -193,7 +208,7 @@ pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::C
             .label("\u{1F49A} Health")
             .style(serenity::ButtonStyle::Secondary),
     ]);
-    let mut rows = vec![power, tools];
+    let mut rows = vec![power, maintenance, tools, info];
     if include_delete {
         rows.push(serenity::CreateActionRow::Buttons(vec![
             serenity::CreateButton::new(format!("aur:manage:delete:{vps_id}"))
@@ -369,8 +384,28 @@ mod tests {
     fn manage_rows_hide_delete_from_non_admins() {
         let user_rows = manage_action_rows("vps-abc", false);
         let admin_rows = manage_action_rows("vps-abc", true);
-        assert_eq!(user_rows.len(), 2);
-        assert_eq!(admin_rows.len(), 3);
+        assert_eq!(user_rows.len(), 4);
+        assert_eq!(admin_rows.len(), 5);
+        // Never pack more than three text buttons per row, so Discord shows
+        // full labels instead of "Rest…"/"Delet…".
+        for rows in [&user_rows, &admin_rows] {
+            let value: serde_json::Value = serde_json::to_value(rows).expect("json");
+            for row in value.as_array().expect("rows") {
+                let comps = row["components"].as_array().expect("components");
+                assert!(
+                    comps.len() <= COMFY_BUTTONS,
+                    "too many buttons in one row: {}",
+                    comps.len()
+                );
+                for comp in comps {
+                    let label = comp["label"].as_str().expect("label");
+                    assert!(
+                        label.chars().count() >= 4,
+                        "label unexpectedly short: {label}"
+                    );
+                }
+            }
+        }
         let user_json = serde_json::to_string(&user_rows).expect("json");
         let admin_json = serde_json::to_string(&admin_rows).expect("json");
         assert!(user_json.contains("aur:manage:start:vps-abc"));
@@ -382,6 +417,18 @@ mod tests {
         assert!(user_json.contains("aur:manage:health:vps-abc"));
         assert!(!user_json.contains("aur:manage:delete:"));
         assert!(admin_json.contains("aur:manage:delete:vps-abc"));
+        // Full labels are emitted verbatim for the delete button.
+        assert!(admin_json.contains("\"label\":\"\u{1F5D1}\u{FE0F} Delete VPS\""));
+    }
+
+    #[test]
+    fn vps_card_buttons_split_across_two_rows() {
+        let rows = vps_action_rows("vps-abc");
+        assert_eq!(rows.len(), 2);
+        let json = serde_json::to_string(&rows).expect("json");
+        for label in ["Start", "Stop", "Restart", "Manage", "Snapshot"] {
+            assert!(json.contains(label), "missing button {label}");
+        }
     }
 
     #[test]

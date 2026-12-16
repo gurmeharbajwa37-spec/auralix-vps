@@ -455,7 +455,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
                         vps.name
                     ),
                 )
-                .components(vec![ui::components::vps_action_row(&vps.id)]);
+                .components(ui::components::vps_action_rows(&vps.id));
                 ctx.edit_private(card).await;
             }
             Err(e) => {

@@ -199,7 +199,7 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
                 true,
             )
         })
-        .components(vec![components::vps_action_row(&v.id)])
+        .components(components::vps_action_rows(&v.id))
 }
 
 /// Compact line for lists.

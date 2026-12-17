@@ -611,8 +611,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         usage: "ports-remove-user <name> <port> [tcp|udp]",
         example: "ports-remove-user web-1 3000 tcp",
         category: "network",
-        permission: Permission::VpsUser,
-        description: "Close one of your ports",
+        permission: Permission::Admin,
+        description: "Close a port on a VPS (admin only)",
     },
     CommandInfo {
         name: "ports-revoke",

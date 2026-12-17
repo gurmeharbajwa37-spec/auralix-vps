@@ -139,7 +139,7 @@ pub async fn ports_add_user(
     Ok(())
 }
 
-/// Close one of your ports.
+/// Close one of your ports (admin only, mirrors `ports-add-user`).
 #[poise::command(prefix_command, rename = "ports-remove-user", aliases("close-port"))]
 pub async fn ports_remove_user(
     ctx: Context<'_>,
@@ -147,7 +147,7 @@ pub async fn ports_remove_user(
     port: Option<u16>,
     protocol: Option<String>,
 ) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::VpsUser).await? {
+    if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
     }
     let data = ctx.data();

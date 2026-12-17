@@ -629,6 +629,134 @@ pub async fn unsuspend_vps(ctx: Context<'_>, name: Option<String>) -> Result<(),
     Ok(())
 }
 
+/// Admin: suspend every VPS owned by a user.
+///
+/// `&suspend-user <@user> [reason]` stops and marks suspended all of the
+/// target user's instances, logging each suspension against the acting admin.
+#[poise::command(prefix_command, rename = "suspend-user", aliases("sus-user"))]
+pub async fn suspend_user(
+    ctx: Context<'_>,
+    user: Option<String>,
+    reason: Option<String>,
+) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let brand = &data.config.brand;
+    let Some(user) = user else {
+        send_card(ctx, usage_card(ctx, "suspend-user").await).await?;
+        return Ok(());
+    };
+    let Ok(target) = crate::security::validation::validate_snowflake(&user) else {
+        send_card(
+            ctx,
+            ui::error(
+                "vps",
+                brand,
+                "invalid user",
+                "Mention the user or paste their id.",
+                "AUR-E-VAL",
+            ),
+        )
+        .await?;
+        return Ok(());
+    };
+    let why = reason.unwrap_or_else(|| "bulk suspension".into());
+    let list = repo::list_by_owner(data.db.pool(), target).await?;
+    if list.is_empty() {
+        send_card(
+            ctx,
+            ui::info(
+                "vps",
+                brand,
+                "No VPS to suspend",
+                &format!("<@{target}> does not own any VPS instances."),
+            ),
+        )
+        .await?;
+        return Ok(());
+    }
+    let handle = send_card(
+        ctx,
+        ui::busy(
+            "vps",
+            brand,
+            &format!(
+                "{}Suspending all of <@{target}>…",
+                ui::emoji::icon_spaced("suspended")
+            ),
+            &format!(
+                "Stopping and suspending {} instance{}.",
+                list.len(),
+                if list.len() == 1 { "" } else { "s" }
+            ),
+            "about 5\u{2013}20 seconds per VPS",
+        ),
+    )
+    .await?;
+    let mut suspended: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for row in &list {
+        let stop = vps::lifecycle(
+            &data.db,
+            &data.runtimes,
+            row,
+            vps::LifecycleAction::Stop { force: true },
+        )
+        .await;
+        if stop.is_ok() {
+            let _ = repo::set_status(data.db.pool(), &row.id, "suspended").await;
+            let _ = repo::set_suspended(data.db.pool(), &row.id, true).await;
+        }
+        let _ = vps::log_suspension(&data.db, row, ctx.author().id.get(), "suspend", &why).await;
+        if stop.is_ok() {
+            suspended.push(row.name.clone());
+        } else {
+            failed.push(row.name.clone());
+        }
+    }
+    crate::security::audit::record(
+        &data.db,
+        ctx.author().id.get(),
+        ctx.guild_id().map(|g| g.get()),
+        "suspend-user",
+        &target.to_string(),
+        "ok",
+        &format!(
+            "suspended={} failed={} reason={why}",
+            suspended.len(),
+            failed.len()
+        ),
+    )
+    .await;
+    let mut desc = format!(
+        "Suspended **{}** of {} instance{} owned by <@{target}>.\nReason: {why}",
+        suspended.len(),
+        list.len(),
+        if list.len() == 1 { "" } else { "s" }
+    );
+    if !suspended.is_empty() {
+        desc.push_str(&format!(
+            "\n\nStopped and suspended: {}",
+            suspended.join(", ")
+        ));
+    }
+    if !failed.is_empty() {
+        desc.push_str(&format!(
+            "\n\nCould not stop (marked suspended anyway): {}",
+            failed.join(", ")
+        ));
+    }
+    handle
+        .edit(
+            ctx,
+            ui::success("vps", brand, "User suspended", &desc).into_reply(),
+        )
+        .await?;
+    Ok(())
+}
+
 /// Admin: suspension history.
 #[poise::command(prefix_command, rename = "suspension-logs")]
 pub async fn suspension_logs(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {

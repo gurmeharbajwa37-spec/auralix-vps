@@ -298,6 +298,15 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Resume a suspended VPS",
     },
     CommandInfo {
+        name: "suspend-user",
+        aliases: &["sus-user"],
+        usage: "suspend-user <@user> [reason]",
+        example: "suspend-user @user abuse",
+        category: "vps",
+        permission: Permission::Admin,
+        description: "Suspend every VPS owned by a user",
+    },
+    CommandInfo {
         name: "suspension-logs",
         aliases: &[],
         usage: "suspension-logs <name>",

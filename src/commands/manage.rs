@@ -42,6 +42,7 @@ pub async fn manage(
     let prefix = prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
     let author = ctx.author().id.get();
     let actor = actor_for(data, author).await;
+    let icons = ui::Icons::for_guild(ctx.guild_id());
 
     let (target_owner, vps_name) = match parse_target(author, name, user) {
         Ok(parsed) => parsed,
@@ -109,7 +110,7 @@ pub async fn manage(
             return Ok(());
         }
         let (live, missing) = refreshed(data, &vps_row).await;
-        send_card(ctx, panel_card(data, &actor, &live, missing)).await?;
+        send_card(ctx, panel_card(data, &actor, &live, missing, icons)).await?;
         return Ok(());
     }
 
@@ -147,7 +148,7 @@ pub async fn manage(
             return Ok(());
         }
         let (live, missing) = refreshed(data, row).await;
-        send_card(ctx, panel_card(data, &actor, &live, missing)).await?;
+        send_card(ctx, panel_card(data, &actor, &live, missing, icons)).await?;
         return Ok(());
     }
 
@@ -260,10 +261,16 @@ async fn refreshed(data: &Data, v: &Vps) -> (Vps, bool) {
 
 /// Build the full management panel card for `v`, refreshing live metrics.
 /// Used by `&manage` and by the Manage button on VPS cards.
-pub async fn open_card(data: &Data, user: u64, v: &Vps) -> ui::Card {
+pub async fn open_card(
+    data: &Data,
+    user: u64,
+    v: &Vps,
+    guild: Option<serenity::GuildId>,
+) -> ui::Card {
     let actor = actor_for(data, user).await;
     let (live, missing) = refreshed(data, v).await;
-    panel_card(data, &actor, &live, missing)
+    let icons = ui::Icons::for_guild(guild);
+    panel_card(data, &actor, &live, missing, icons)
 }
 
 /// Human RAM size: whole GiB when exact (8192 MiB -> "8 GiB"), else MiB.
@@ -295,7 +302,7 @@ fn usage_bars(v: &Vps) -> String {
     )
 }
 
-fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool) -> ui::Card {
+fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool, icons: ui::Icons) -> ui::Card {
     let brand = &data.config.brand;
     let dot = ui::tokens::status_dot(&v.status);
     let label = ui::tokens::status_label(&v.status);
@@ -367,6 +374,7 @@ fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool) -> ui::Card {
         .components(ui::components::manage_action_rows(
             &v.id,
             actor.role() >= Role::Admin,
+            icons,
         ))
 }
 
@@ -377,6 +385,7 @@ fn action_notice(
     color: u32,
     title: &str,
     desc: &str,
+    icons: ui::Icons,
 ) -> ui::Card {
     // Consistent premium footer line so every button response shows which
     // server it acted on, its state and its specs at a glance.
@@ -413,6 +422,7 @@ fn action_notice(
         .components(ui::components::manage_action_rows(
             &v.id,
             actor.role() >= Role::Admin,
+            icons,
         ))
 }
 
@@ -436,7 +446,13 @@ fn selected_string(ctx: &InteractionCtx) -> Option<String> {
     }
 }
 
-fn fail_card(data: &Data, vps_id: &str, title: &str, err: &AuralixError) -> ui::Card {
+fn fail_card(
+    data: &Data,
+    vps_id: &str,
+    title: &str,
+    err: &AuralixError,
+    icons: ui::Icons,
+) -> ui::Card {
     let next = match err {
         AuralixError::NotFound(_) => {
             "The instance is missing in the runtime. Press **Reinstall** to recreate it, or **Back to panel**."
@@ -453,7 +469,7 @@ fn fail_card(data: &Data, vps_id: &str, title: &str, err: &AuralixError) -> ui::
                 &data.config.brand,
             )
         })
-        .components(vec![ui::components::manage_back_row(vps_id)])
+        .components(vec![ui::components::manage_back_row(vps_id, icons)])
 }
 
 /// Show a public failure card on the panel message. When `deferred` is
@@ -466,7 +482,8 @@ async fn fail_notice(
     err: &AuralixError,
     deferred: bool,
 ) {
-    let card = fail_card(&ctx.data, vps_id, title, err);
+    let icons = ui::Icons::for_guild(ctx.interaction.guild_id);
+    let card = fail_card(&ctx.data, vps_id, title, err, icons);
     if deferred {
         ctx.edit_public(card).await;
     } else {
@@ -476,6 +493,7 @@ async fn fail_notice(
 
 /// VPS picker result: open the panel for the chosen instance.
 pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
+    let icons = ui::Icons::for_guild(ctx.interaction.guild_id);
     let Some(selected) = selected_string(ctx) else {
         ctx.refuse("Pick a VPS from the menu.").await;
         return Ok(());
@@ -499,13 +517,14 @@ pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
     ))
     .await;
     let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-    ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing))
+    ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing, icons))
         .await;
     Ok(())
 }
 
 /// Route one `&manage` panel button/select.
 pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) -> AResult<()> {
+    let icons = ui::Icons::for_guild(ctx.interaction.guild_id);
     let actor = actor_for(&ctx.data, ctx.user()).await;
     let is_admin = actor.role() >= Role::Admin;
     let Some(vps_row) = repo::get(ctx.data.db.pool(), vps_ref).await? else {
@@ -531,7 +550,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ))
             .await;
             let (live, missing) = refreshed(&ctx.data, &vps_row).await;
-            ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing))
+            ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing, icons))
                 .await;
         }
         "start" | "stop" | "restart" => {
@@ -570,7 +589,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 Ok(updated) => {
                     audit(ctx, label, &updated.name, "").await;
                     let (live, missing) = refreshed(&ctx.data, &updated).await;
-                    ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing))
+                    ctx.edit_public(panel_card(&ctx.data, &actor, &live, missing, icons))
                         .await;
                 }
                 Err(e) => fail_notice(ctx, &vps_row.id, &format!("{verb} failed"), &e, true).await,
@@ -594,7 +613,10 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         &ctx.data.config.brand,
                     )
                 })
-                .components(ui::components::manage_reinstall_confirm_rows(&vps_row.id));
+                .components(ui::components::manage_reinstall_confirm_rows(
+                    &vps_row.id,
+                    icons,
+                ));
             ctx.respond_public(card).await;
         }
         "reinstallgo" => {
@@ -633,7 +655,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 })
                 .components(vec![
                     ui::components::manage_os_select(&vps_row.id, &images),
-                    ui::components::manage_back_row(&vps_row.id),
+                    ui::components::manage_back_row(&vps_row.id, icons),
                 ]);
             ctx.respond_public(card).await;
         }
@@ -695,6 +717,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         ui::tokens::SUCCESS,
                         "Reinstall complete",
                         &desc,
+                        icons,
                     );
                     ctx.edit_public(card).await;
                 }
@@ -791,6 +814,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                             "Connection details for **{}** were sent to your DMs.",
                             vps_row.name
                         ),
+                        icons,
                     );
                     ctx.edit_public(card).await;
                 }
@@ -799,7 +823,8 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         "I could not DM you the connection details for **{}**, so I did not post the secret here.\n\nEnable **Direct messages from server members** in your privacy settings, then press **Retry DM**.",
                         vps_row.name
                     );
-                    let mut rows = vec![ui::components::manage_action_tools_row(&vps_row.id)];
+                    let mut rows =
+                        vec![ui::components::manage_action_tools_row(&vps_row.id, icons)];
                     rows.push(ui::components::retry_dm_row(&token));
                     let card = ui::Card::new()
                         .embed(|_e| {
@@ -862,6 +887,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                     "A live **sshx.io** web terminal for **{}** was sent to your DMs. The session stays available for up to 30 minutes.",
                                     vps_row.name
                                 ),
+                                icons,
                             );
                             ctx.edit_public(card).await;
                         }
@@ -871,7 +897,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 vps_row.name
                             );
                             let mut rows =
-                                vec![ui::components::manage_action_tools_row(&vps_row.id)];
+                                vec![ui::components::manage_action_tools_row(&vps_row.id, icons)];
                             rows.push(ui::components::retry_dm_row(&token));
                             let card = ui::Card::new()
                                 .embed(|_e| {
@@ -911,6 +937,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     ui::tokens::WARNING,
                     "Tunnel unavailable",
                     &desc,
+                    icons,
                 );
                 ctx.respond_public(card).await;
                 return Ok(());
@@ -951,7 +978,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 })
                 .components(vec![
                     ui::components::manage_pinggy_select(&vps_row.id, &options),
-                    ui::components::manage_back_row(&vps_row.id),
+                    ui::components::manage_back_row(&vps_row.id, icons),
                 ]);
             ctx.respond_public(card).await;
         }
@@ -1092,6 +1119,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                     "Pinggy tunnel live"
                                 },
                                 &desc,
+                                icons,
                             );
                             ctx.edit_public(card).await;
                         }
@@ -1102,7 +1130,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                                 vps_row.name
                             );
                             let mut rows =
-                                vec![ui::components::manage_action_tools_row(&vps_row.id)];
+                                vec![ui::components::manage_action_tools_row(&vps_row.id, icons)];
                             rows.push(ui::components::retry_dm_row(&token));
                             let card = ui::Card::new()
                                 .embed(|_e| {
@@ -1153,7 +1181,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         &ctx.data.config.brand,
                     )
                 })
-                .components(vec![ui::components::manage_back_row(&vps_row.id)]);
+                .components(vec![ui::components::manage_back_row(&vps_row.id, icons)]);
             ctx.respond_public(card).await;
         }
         "status" => {
@@ -1203,6 +1231,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 ui::tokens::color_for_status(&live.status),
                 &format!("\u{1F4CA} VPS status \u{2022} {}", live.name),
                 &desc,
+                icons,
             );
             ctx.edit_public(card).await;
         }
@@ -1249,6 +1278,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 color,
                 &format!("\u{1F49A} Health \u{2022} {}", live.name),
                 &desc,
+                icons,
             );
             ctx.edit_public(card).await;
         }
@@ -1272,7 +1302,10 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         &ctx.data.config.brand,
                     )
                 })
-                .components(ui::components::manage_delete_confirm_rows(&vps_row.id));
+                .components(ui::components::manage_delete_confirm_rows(
+                    &vps_row.id,
+                    icons,
+                ));
             ctx.respond_public(card).await;
         }
         "deletego" => {
@@ -1384,7 +1417,7 @@ mod tests {
             card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
         };
         let owner = actor(42, Role::VpsUser);
-        let card = panel_card(&data, &owner, &sample_vps(), false);
+        let card = panel_card(&data, &owner, &sample_vps(), false, ui::Icons::none());
         let msg = card.clone().into_message();
         let json = serde_json::to_string(&msg).unwrap_or_default();
         assert!(json.contains("web-1"));

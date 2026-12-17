@@ -5,6 +5,8 @@
 
 use poise::serenity_prelude as serenity;
 
+use super::emoji::Icons;
+
 /// Maximum components Discord allows per message.
 pub const MAX_ROWS: usize = 5;
 /// Maximum buttons per row.
@@ -48,25 +50,50 @@ pub fn pagination_row(view: &str, page: usize, total_pages: usize) -> serenity::
 
 /// Standard action rows shown on a VPS card. Every row has exactly three
 /// slots so button widths match the rest of the bot.
-pub fn vps_action_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
+pub fn vps_action_rows(vps_id: &str, icons: Icons) -> Vec<serenity::CreateActionRow> {
     vec![
         serenity::CreateActionRow::Buttons(vec![
-            serenity::CreateButton::new(format!("aur:vps:start:{vps_id}"))
-                .label("\u{25B6}\u{FE0F} Start")
+            icons
+                .button(
+                    format!("aur:vps:start:{vps_id}"),
+                    "start",
+                    "\u{25B6}\u{FE0F}",
+                    "Start",
+                )
                 .style(serenity::ButtonStyle::Success),
-            serenity::CreateButton::new(format!("aur:vps:stop:{vps_id}"))
-                .label("\u{23F9}\u{FE0F} Stop")
+            icons
+                .button(
+                    format!("aur:vps:stop:{vps_id}"),
+                    "stop",
+                    "\u{23F9}\u{FE0F}",
+                    "Stop",
+                )
                 .style(serenity::ButtonStyle::Secondary),
-            serenity::CreateButton::new(format!("aur:vps:restart:{vps_id}"))
-                .label("\u{1F501} Restart")
+            icons
+                .button(
+                    format!("aur:vps:restart:{vps_id}"),
+                    "restart",
+                    "\u{1F501}",
+                    "Restart",
+                )
                 .style(serenity::ButtonStyle::Primary),
         ]),
         serenity::CreateActionRow::Buttons(vec![
-            serenity::CreateButton::new(format!("aur:vps:manage:{vps_id}"))
-                .label("\u{2699}\u{FE0F} Manage")
+            icons
+                .button(
+                    format!("aur:vps:manage:{vps_id}"),
+                    "manage",
+                    "\u{2699}\u{FE0F}",
+                    "Manage",
+                )
                 .style(serenity::ButtonStyle::Secondary),
-            serenity::CreateButton::new(format!("aur:vps:refresh:{vps_id}"))
-                .label("\u{1F504} Refresh")
+            icons
+                .button(
+                    format!("aur:vps:refresh:{vps_id}"),
+                    "refresh",
+                    "\u{1F504}",
+                    "Refresh",
+                )
                 .style(serenity::ButtonStyle::Secondary),
             serenity::CreateButton::new("aur:help:cmd:vpsinfo")
                 .label("\u{2753} Help")
@@ -76,13 +103,18 @@ pub fn vps_action_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
 }
 
 /// Dashboard refresh row.
-pub fn dashboard_row() -> serenity::CreateActionRow {
+pub fn dashboard_row(icons: Icons) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new("aur:dash:refresh")
-            .label("\u{1F504} Refresh")
+        icons
+            .button("aur:dash:refresh", "refresh", "\u{1F504}", "Refresh")
             .style(serenity::ButtonStyle::Primary),
-        serenity::CreateButton::new("aur:dash:stop")
-            .label("\u{23F9}\u{FE0F} Stop auto-refresh")
+        icons
+            .button(
+                "aur:dash:stop",
+                "stop",
+                "\u{23F9}\u{FE0F}",
+                "Stop auto-refresh",
+            )
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new("aur:help:cmd:dashboard")
             .label("\u{2753} Help")
@@ -189,15 +221,22 @@ fn create_cancel_button(token: &str) -> serenity::CreateButton {
 
 /// Navigation row for guided create steps: Back / Help / Cancel. Back is
 /// disabled on the first step.
-pub fn create_nav_row(token: &str, can_go_back: bool) -> serenity::CreateActionRow {
-    let back = serenity::CreateButton::new(if can_go_back {
-        format!("aur:create:back:{token}")
+pub fn create_nav_row(token: &str, can_go_back: bool, icons: Icons) -> serenity::CreateActionRow {
+    let back = if can_go_back {
+        icons
+            .button(
+                format!("aur:create:back:{token}"),
+                "back",
+                "\u{25C0}",
+                "Back",
+            )
+            .style(serenity::ButtonStyle::Secondary)
     } else {
-        format!("aur:create:back-disabled:{token}")
-    })
-    .label("\u{25C0} Back")
-    .style(serenity::ButtonStyle::Secondary)
-    .disabled(!can_go_back);
+        serenity::CreateButton::new(format!("aur:create:back-disabled:{token}"))
+            .label("\u{25C0} Back")
+            .style(serenity::ButtonStyle::Secondary)
+            .disabled(true)
+    };
     let help = serenity::CreateButton::new("aur:help:cmd:create")
         .label("\u{2753} Help")
         .style(serenity::ButtonStyle::Secondary);
@@ -207,52 +246,116 @@ pub fn create_nav_row(token: &str, can_go_back: bool) -> serenity::CreateActionR
 /// Action rows for the `&manage` panel. Every row has exactly three buttons so
 /// widths match across cards. The destructive Delete button is only included
 /// for bot admins (replacing Help on the last row).
-pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::CreateActionRow> {
+pub fn manage_action_rows(
+    vps_id: &str,
+    include_delete: bool,
+    icons: Icons,
+) -> Vec<serenity::CreateActionRow> {
     let power = serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:manage:start:{vps_id}"))
-            .label("\u{25B6}\u{FE0F} Start")
+        icons
+            .button(
+                format!("aur:manage:start:{vps_id}"),
+                "start",
+                "\u{25B6}\u{FE0F}",
+                "Start",
+            )
             .style(serenity::ButtonStyle::Success),
-        serenity::CreateButton::new(format!("aur:manage:stop:{vps_id}"))
-            .label("\u{23F9}\u{FE0F} Stop")
+        icons
+            .button(
+                format!("aur:manage:stop:{vps_id}"),
+                "stop",
+                "\u{23F9}\u{FE0F}",
+                "Stop",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:restart:{vps_id}"))
-            .label("\u{1F501} Restart")
+        icons
+            .button(
+                format!("aur:manage:restart:{vps_id}"),
+                "restart",
+                "\u{1F501}",
+                "Restart",
+            )
             .style(serenity::ButtonStyle::Primary),
     ]);
     let maintenance = serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:manage:reinstall:{vps_id}"))
-            .label("\u{1F4BF} Reinstall")
+        icons
+            .button(
+                format!("aur:manage:reinstall:{vps_id}"),
+                "reinstall",
+                "\u{1F4BF}",
+                "Reinstall",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("\u{1F504} Refresh")
+        icons
+            .button(
+                format!("aur:manage:refresh:{vps_id}"),
+                "refresh",
+                "\u{1F504}",
+                "Refresh",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:ports:{vps_id}"))
-            .label("\u{1F50C} Ports")
+        icons
+            .button(
+                format!("aur:manage:ports:{vps_id}"),
+                "ports",
+                "\u{1F50C}",
+                "Ports",
+            )
             .style(serenity::ButtonStyle::Secondary),
     ]);
     let access = serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:manage:ssh:{vps_id}"))
-            .label("\u{1F511} SSH")
+        icons
+            .button(
+                format!("aur:manage:ssh:{vps_id}"),
+                "ssh",
+                "\u{1F511}",
+                "SSH",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:sshx:{vps_id}"))
-            .label("\u{1F310} SSHX")
+        icons
+            .button(
+                format!("aur:manage:sshx:{vps_id}"),
+                "sshx",
+                "\u{1F310}",
+                "SSHX",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:pinggy:{vps_id}"))
-            .label("\u{1F517} Tunnel")
+        icons
+            .button(
+                format!("aur:manage:pinggy:{vps_id}"),
+                "tunnel",
+                "\u{1F517}",
+                "Tunnel",
+            )
             .style(serenity::ButtonStyle::Secondary),
     ]);
     let mut info_buttons = vec![
-        serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
-            .label("\u{1F4CA} Status")
+        icons
+            .button(
+                format!("aur:manage:status:{vps_id}"),
+                "status",
+                "\u{1F4CA}",
+                "Status",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:health:{vps_id}"))
-            .label("\u{1F49A} Health")
+        icons
+            .button(
+                format!("aur:manage:health:{vps_id}"),
+                "health",
+                "\u{1F49A}",
+                "Health",
+            )
             .style(serenity::ButtonStyle::Secondary),
     ];
     if include_delete {
         info_buttons.push(
-            serenity::CreateButton::new(format!("aur:manage:delete:{vps_id}"))
-                .label("\u{1F5D1}\u{FE0F} Delete VPS")
+            icons
+                .button(
+                    format!("aur:manage:delete:{vps_id}"),
+                    "delete",
+                    "\u{1F5D1}\u{FE0F}",
+                    "Delete VPS",
+                )
                 .style(serenity::ButtonStyle::Danger),
         );
     } else {
@@ -267,25 +370,40 @@ pub fn manage_action_rows(vps_id: &str, include_delete: bool) -> Vec<serenity::C
 }
 
 /// Compact three-button navigation row used on manage notices and pickers.
-pub fn manage_action_tools_row(vps_id: &str) -> serenity::CreateActionRow {
-    manage_nav_row(vps_id)
+pub fn manage_action_tools_row(vps_id: &str, icons: Icons) -> serenity::CreateActionRow {
+    manage_nav_row(vps_id, icons)
 }
 
 /// Back / Status / Health row that keeps the manage panel close by.
-pub fn manage_back_row(vps_id: &str) -> serenity::CreateActionRow {
-    manage_nav_row(vps_id)
+pub fn manage_back_row(vps_id: &str, icons: Icons) -> serenity::CreateActionRow {
+    manage_nav_row(vps_id, icons)
 }
 
-fn manage_nav_row(vps_id: &str) -> serenity::CreateActionRow {
+fn manage_nav_row(vps_id: &str, icons: Icons) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("\u{21A9}\u{FE0F} Back to panel")
+        icons
+            .button(
+                format!("aur:manage:refresh:{vps_id}"),
+                "back",
+                "\u{21A9}\u{FE0F}",
+                "Back to panel",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:status:{vps_id}"))
-            .label("\u{1F4CA} Status")
+        icons
+            .button(
+                format!("aur:manage:status:{vps_id}"),
+                "status",
+                "\u{1F4CA}",
+                "Status",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new(format!("aur:manage:health:{vps_id}"))
-            .label("\u{1F49A} Health")
+        icons
+            .button(
+                format!("aur:manage:health:{vps_id}"),
+                "health",
+                "\u{1F49A}",
+                "Health",
+            )
             .style(serenity::ButtonStyle::Secondary),
     ])
 }
@@ -310,10 +428,15 @@ pub fn manage_pick_select(vpses: &[(String, String, String)]) -> serenity::Creat
 }
 
 /// Confirm/deny buttons for reinstalling a VPS.
-pub fn manage_reinstall_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
+pub fn manage_reinstall_confirm_rows(vps_id: &str, icons: Icons) -> Vec<serenity::CreateActionRow> {
     vec![serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:manage:reinstallgo:{vps_id}"))
-            .label("\u{267B}\u{FE0F} Confirm reinstall")
+        icons
+            .button(
+                format!("aur:manage:reinstallgo:{vps_id}"),
+                "reinstall",
+                "\u{267B}\u{FE0F}",
+                "Confirm reinstall",
+            )
             .style(serenity::ButtonStyle::Danger),
         serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
             .label("\u{2716}\u{FE0F} Deny")
@@ -352,10 +475,15 @@ pub fn manage_os_select(
 }
 
 /// Confirm/cancel buttons for admin deletion of a VPS.
-pub fn manage_delete_confirm_rows(vps_id: &str) -> Vec<serenity::CreateActionRow> {
+pub fn manage_delete_confirm_rows(vps_id: &str, icons: Icons) -> Vec<serenity::CreateActionRow> {
     vec![serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:manage:deletego:{vps_id}"))
-            .label("\u{1F5D1}\u{FE0F} Confirm delete")
+        icons
+            .button(
+                format!("aur:manage:deletego:{vps_id}"),
+                "delete",
+                "\u{1F5D1}\u{FE0F}",
+                "Confirm delete",
+            )
             .style(serenity::ButtonStyle::Danger),
         serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
             .label("\u{2716}\u{FE0F} Cancel")
@@ -537,8 +665,8 @@ mod tests {
             node_select(token, &nodes),
             create_virt_row(token, false),
             create_os_select(token, &[("debian-12".to_string(), "Debian 12".to_string())]),
-            create_nav_row(token, false),
-            create_nav_row(token, true),
+            create_nav_row(token, false, Icons::none()),
+            create_nav_row(token, true, Icons::none()),
         ];
         for row in rows {
             let json = serde_json::to_string(&row).expect("component json");
@@ -549,8 +677,8 @@ mod tests {
 
     #[test]
     fn manage_rows_hide_delete_from_non_admins() {
-        let user_rows = manage_action_rows("vps-abc", false);
-        let admin_rows = manage_action_rows("vps-abc", true);
+        let user_rows = manage_action_rows("vps-abc", false, Icons::none());
+        let admin_rows = manage_action_rows("vps-abc", true, Icons::none());
         assert_eq!(user_rows.len(), 4);
         assert_eq!(admin_rows.len(), 4);
         // Every button row carries exactly three buttons so Discord renders
@@ -585,7 +713,7 @@ mod tests {
 
     #[test]
     fn vps_card_buttons_split_across_two_rows() {
-        let rows = vps_action_rows("vps-abc");
+        let rows = vps_action_rows("vps-abc", Icons::none());
         assert_eq!(rows.len(), 2);
         assert_three_button_rows(&rows);
         let json = serde_json::to_string(&rows).expect("json");
@@ -613,14 +741,14 @@ mod tests {
         assert!(json.contains("25565/tcp"));
 
         for rows in [
-            manage_reinstall_confirm_rows("vps-abc"),
-            manage_delete_confirm_rows("vps-abc"),
+            manage_reinstall_confirm_rows("vps-abc", Icons::none()),
+            manage_delete_confirm_rows("vps-abc", Icons::none()),
         ] {
             let json = serde_json::to_string(&rows).expect("json");
             assert!(json.contains("aur:manage:refresh:vps-abc"));
         }
-        let reinstall_rows = manage_reinstall_confirm_rows("vps-abc");
-        let delete_rows = manage_delete_confirm_rows("vps-abc");
+        let reinstall_rows = manage_reinstall_confirm_rows("vps-abc", Icons::none());
+        let delete_rows = manage_delete_confirm_rows("vps-abc", Icons::none());
         assert_three_button_rows(&reinstall_rows);
         assert_three_button_rows(&delete_rows);
         let reinstall = serde_json::to_string(&reinstall_rows).expect("json");
@@ -680,13 +808,13 @@ mod tests {
     fn every_button_row_uses_the_same_three_slot_grid() {
         let mut rows = vec![
             pagination_row("myvps", 0, 3),
-            dashboard_row(),
+            dashboard_row(Icons::none()),
             retry_dm_row("tok"),
             create_virt_row("tok", true),
-            create_nav_row("tok", false),
-            create_nav_row("tok", true),
-            manage_action_tools_row("vps-abc"),
-            manage_back_row("vps-abc"),
+            create_nav_row("tok", false, Icons::none()),
+            create_nav_row("tok", true, Icons::none()),
+            manage_action_tools_row("vps-abc", Icons::none()),
+            manage_back_row("vps-abc", Icons::none()),
             help_nav_row(
                 "aur:help:home:0",
                 true,
@@ -698,11 +826,11 @@ mod tests {
             help_back_row("aur:help:cat:vps:0", "Back to VPS", "aur:help:home:0"),
             help_back_row("aur:help:home:0", "", "aur:help:home:0"),
         ];
-        rows.extend(vps_action_rows("vps-abc"));
-        rows.extend(manage_action_rows("vps-abc", false));
-        rows.extend(manage_action_rows("vps-abc", true));
-        rows.extend(manage_reinstall_confirm_rows("vps-abc"));
-        rows.extend(manage_delete_confirm_rows("vps-abc"));
+        rows.extend(vps_action_rows("vps-abc", Icons::none()));
+        rows.extend(manage_action_rows("vps-abc", false, Icons::none()));
+        rows.extend(manage_action_rows("vps-abc", true, Icons::none()));
+        rows.extend(manage_reinstall_confirm_rows("vps-abc", Icons::none()));
+        rows.extend(manage_delete_confirm_rows("vps-abc", Icons::none()));
         for row in &rows {
             assert_three_button_rows(std::slice::from_ref(row));
         }
@@ -710,14 +838,20 @@ mod tests {
         assert_unique_custom_ids(std::slice::from_ref(&rows[0]));
         for card_rows in [
             vec![pagination_row("myvps", 0, 3)],
-            vec![dashboard_row(), retry_dm_row("tok")],
-            vps_action_rows("vps-abc"),
-            manage_action_rows("vps-abc", false),
-            manage_action_rows("vps-abc", true),
-            vec![manage_action_tools_row("vps-abc"), retry_dm_row("tok")],
-            vec![manage_os_select("vps-abc", &[]), manage_back_row("vps-abc")],
-            manage_reinstall_confirm_rows("vps-abc"),
-            manage_delete_confirm_rows("vps-abc"),
+            vec![dashboard_row(Icons::none()), retry_dm_row("tok")],
+            vps_action_rows("vps-abc", Icons::none()),
+            manage_action_rows("vps-abc", false, Icons::none()),
+            manage_action_rows("vps-abc", true, Icons::none()),
+            vec![
+                manage_action_tools_row("vps-abc", Icons::none()),
+                retry_dm_row("tok"),
+            ],
+            vec![
+                manage_os_select("vps-abc", &[]),
+                manage_back_row("vps-abc", Icons::none()),
+            ],
+            manage_reinstall_confirm_rows("vps-abc", Icons::none()),
+            manage_delete_confirm_rows("vps-abc", Icons::none()),
         ] {
             assert_unique_custom_ids(&card_rows);
         }

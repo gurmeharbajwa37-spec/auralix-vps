@@ -399,7 +399,7 @@ fn node_card(data: &Data, flow: &CreateFlow, token: &str) -> ui::Card {
     )
     .components(vec![
         ui::components::node_select(token, &nodes),
-        ui::components::create_nav_row(token, false),
+        ui::components::create_nav_row(token, false, ui::Icons::for_guild_id(flow.guild_id)),
     ])
 }
 
@@ -431,7 +431,7 @@ fn os_card(data: &Data, flow: &CreateFlow, token: &str) -> ui::Card {
     )
     .components(vec![
         ui::components::create_os_select(token, &images),
-        ui::components::create_nav_row(token, true),
+        ui::components::create_nav_row(token, true, ui::Icons::for_guild_id(flow.guild_id)),
     ])
 }
 
@@ -588,7 +588,12 @@ async fn run_deploy(
         let _ = runtime.set_password(&row.name, "root", &password).await;
     }
 
-    let _ = tx.send(ui::vps_card(&row, &brand, chrono::Utc::now().timestamp()));
+    let _ = tx.send(ui::vps_card(
+        &row,
+        &brand,
+        chrono::Utc::now().timestamp(),
+        ui::Icons::for_guild_id(flow.guild_id),
+    ));
     drop(tx);
     let _ = editor.await;
 

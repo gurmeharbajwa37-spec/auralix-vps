@@ -155,7 +155,7 @@ pub fn confirm(
 }
 
 /// Rich card for a single VPS.
-pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
+pub fn vps_card(v: &Vps, brand: &str, now_ts: i64, icons: super::Icons) -> Card {
     let icon = tokens::icon_for_status(&v.status);
     let color = tokens::color_for_status(&v.status);
     let expiry = match v.expires_at {
@@ -207,7 +207,7 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
             }
             embed
         })
-        .components(components::vps_action_rows(&v.id))
+        .components(components::vps_action_rows(&v.id, icons))
 }
 
 /// Compact line for lists.
@@ -273,6 +273,7 @@ pub fn dashboard(
     alerts: u64,
     cpu_avg: f64,
     mem_avg: f64,
+    icons: super::Icons,
 ) -> Card {
     let mut desc = String::from("### Fleet overview\n");
     for (name, status, used, cap) in nodes {
@@ -287,7 +288,7 @@ pub fn dashboard(
     ));
     Card::new()
         .embed(|_e| base_embed("Dashboard", desc, tokens::ACCENT, "monitoring", brand))
-        .components(vec![components::dashboard_row()])
+        .components(vec![components::dashboard_row(icons)])
 }
 
 /// Paginated list page with prev/next buttons.
@@ -358,7 +359,12 @@ mod tests {
 
     #[test]
     fn vps_card_renders() {
-        let card = vps_card(&sample_vps(), "Auralix VPS", 1_700_000_100);
+        let card = vps_card(
+            &sample_vps(),
+            "Auralix VPS",
+            1_700_000_100,
+            super::super::Icons::none(),
+        );
         assert!(card.embed.is_some());
         assert!(!card.components.is_empty());
     }

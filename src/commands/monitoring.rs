@@ -75,6 +75,7 @@ pub async fn dashboard(ctx: Context<'_>) -> Result<(), Error> {
         alerts,
         cpu_avg,
         mem_avg,
+        ui::Icons::for_guild(ctx.guild_id()),
     );
     send_card(ctx, card).await?;
     Ok(())

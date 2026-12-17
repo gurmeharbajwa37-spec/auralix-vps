@@ -272,6 +272,10 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
         return Ok(());
     }
 
+    // Make sure this guild's custom button emoji are cached before any card
+    // is rebuilt in response to the interaction.
+    ui::emoji::ensure(&ctx.serenity.http, ctx.interaction.guild_id).await;
+
     match scope {
         "pg" => pagination(&ctx, &parts).await,
         "vps" => vps_action(&ctx, &parts).await,
@@ -416,6 +420,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
                     &updated,
                     &ctx.data.config.brand,
                     chrono::Utc::now().timestamp(),
+                    ui::Icons::for_guild(ctx.interaction.guild_id),
                 );
                 ctx.edit_private(card).await;
             }
@@ -435,7 +440,13 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
 
     match action {
         "manage" => {
-            let card = crate::commands::manage::open_card(&ctx.data, ctx.user(), &vps).await;
+            let card = crate::commands::manage::open_card(
+                &ctx.data,
+                ctx.user(),
+                &vps,
+                ctx.interaction.guild_id,
+            )
+            .await;
             ctx.edit_public(card).await;
         }
         "refresh" => {
@@ -450,6 +461,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
                 &refreshed,
                 &ctx.data.config.brand,
                 chrono::Utc::now().timestamp(),
+                ui::Icons::for_guild(ctx.interaction.guild_id),
             );
             ctx.edit_private(card).await;
         }

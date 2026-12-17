@@ -131,7 +131,12 @@ pub async fn vpsinfo(
             }
             send_card(
                 ctx,
-                ui::vps_card(&vps_row, brand, chrono::Utc::now().timestamp()),
+                ui::vps_card(
+                    &vps_row,
+                    brand,
+                    chrono::Utc::now().timestamp(),
+                    ui::Icons::for_guild(ctx.guild_id()),
+                ),
             )
             .await?;
         }
@@ -222,7 +227,13 @@ async fn run_lifecycle(
                 handle
                     .edit(
                         ctx,
-                        ui::vps_card(&updated, brand, chrono::Utc::now().timestamp()).into_reply(),
+                        ui::vps_card(
+                            &updated,
+                            brand,
+                            chrono::Utc::now().timestamp(),
+                            ui::Icons::for_guild(ctx.guild_id()),
+                        )
+                        .into_reply(),
                     )
                     .await?;
                 crate::security::audit::record(
@@ -397,7 +408,13 @@ pub async fn resize_vps(
             handle
                 .edit(
                     ctx,
-                    ui::vps_card(&updated, brand, chrono::Utc::now().timestamp()).into_reply(),
+                    ui::vps_card(
+                        &updated,
+                        brand,
+                        chrono::Utc::now().timestamp(),
+                        ui::Icons::for_guild(ctx.guild_id()),
+                    )
+                    .into_reply(),
                 )
                 .await?;
         }

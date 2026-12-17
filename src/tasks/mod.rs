@@ -1,12 +1,22 @@
 //! Background tasks: expiration, free cleanup, anti-mining, nightly backup,
-//! AI recovery loop and stale-job reaper.
+//! AI recovery loop, stale-job reaper and RAM auto-suspend.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use dashmap::DashMap;
 
 use crate::commands::Data;
+
+/// RAM usage (percent) at or above which a VPS counts as "under memory
+/// pressure" for the auto-suspend rule.
+pub const AUTO_SUSPEND_RAM_PCT: f64 = 85.0;
+/// How long RAM must stay at/above [`AUTO_SUSPEND_RAM_PCT`] before a VPS is
+/// auto-suspended (5 minutes).
+pub const AUTO_SUSPEND_WINDOW_SECS: i64 = 300;
+/// How often the auto-suspend loop samples memory.
+const AUTO_SUSPEND_INTERVAL_SECS: u64 = 30;
 
 /// Spawn every background task. Each loop logs its own failures and keeps
 /// running; none of them can take the process down.
@@ -19,6 +29,10 @@ pub async fn spawn_all(data: Arc<Data>) {
     tokio::spawn(stale_job_reaper(data.clone(), Duration::from_secs(600)));
     tokio::spawn(nightly_backup(data.clone()));
     tokio::spawn(spec_guard_loop(data.clone(), Duration::from_secs(30)));
+    tokio::spawn(auto_suspend_loop(
+        data.clone(),
+        Duration::from_secs(AUTO_SUSPEND_INTERVAL_SECS),
+    ));
     if data.config.ai_enabled {
         tokio::spawn(ai_recovery_loop(
             data.clone(),
@@ -244,6 +258,141 @@ pub async fn sweep_spec_guards(data: &Data) -> crate::errors::Result<usize> {
     Ok(enforced)
 }
 
+/// Update the sustained-high-RAM tracker for one VPS and decide whether to
+/// suspend it.
+///
+/// `tracker` is the timestamp of the first sample in the current continuous
+/// high-RAM stretch (or `None` when RAM was last seen below the threshold).
+/// Returns the updated tracker value (`None` resets it when RAM drops) and
+/// whether the sustained window has now elapsed, meaning the VPS should be
+/// suspended. Pure so the policy is unit-testable without a runtime.
+fn auto_suspend_step(tracker: Option<i64>, now: i64, mem_pct: f64) -> (Option<i64>, bool) {
+    if mem_pct < AUTO_SUSPEND_RAM_PCT {
+        // RAM dropped below the threshold: the streak is broken.
+        return (None, false);
+    }
+    match tracker {
+        // First high sample: start the 5-minute clock.
+        None => (Some(now), false),
+        Some(start) => {
+            if now.saturating_sub(start) >= AUTO_SUSPEND_WINDOW_SECS {
+                // Sustained at/above the threshold for the full window.
+                (Some(start), true)
+            } else {
+                (Some(start), false)
+            }
+        }
+    }
+}
+
+/// One auto-suspend sweep over all running VPS: sample memory, track how long
+/// it has stayed at/above [`AUTO_SUSPEND_RAM_PCT`], and suspend any VPS that
+/// has been pinned there for [`AUTO_SUSPEND_WINDOW_SECS`] or more.
+///
+/// `trackers` maps VPS id -> timestamp of the first sample in the current
+/// continuous high-RAM stretch; it persists across sweeps. Returns the number
+/// of VPS suspended by this sweep.
+pub async fn auto_suspend_sweep(
+    data: &Data,
+    trackers: &DashMap<String, i64>,
+) -> crate::errors::Result<usize> {
+    let now = Utc::now().timestamp();
+    let all = crate::vps::repo::list_all(data.db.pool()).await?;
+    let mut suspended = 0usize;
+    for vps in all.iter().filter(|v| v.status == "running" && !v.suspended) {
+        let runtime = match data.runtimes.for_node(&vps.node) {
+            Ok(rt) => rt,
+            Err(_) => continue,
+        };
+        let mem_pct = match runtime.metrics(&vps.name).await {
+            Ok(m) => m.mem_pct,
+            Err(e) => {
+                tracing::debug!(
+                    target: "tasks",
+                    vps = %vps.name,
+                    "auto-suspend: metrics unavailable, skipping: {e}"
+                );
+                continue;
+            }
+        };
+        let tracker = trackers.get(&vps.id).map(|e| *e);
+        let (next, should_suspend) = auto_suspend_step(tracker, now, mem_pct);
+        match next {
+            Some(ts) => {
+                trackers.insert(vps.id.clone(), ts);
+            }
+            None => {
+                trackers.remove(&vps.id);
+            }
+        }
+        if !should_suspend {
+            continue;
+        }
+        // Sustained memory pressure: stop the instance and mark it suspended.
+        let stopped = crate::vps::lifecycle(
+            &data.db,
+            &data.runtimes,
+            vps,
+            crate::vps::LifecycleAction::Stop { force: true },
+        )
+        .await
+        .is_ok();
+        if stopped {
+            let _ = crate::vps::repo::set_status(data.db.pool(), &vps.id, "suspended").await;
+            let _ = crate::vps::repo::set_suspended(data.db.pool(), &vps.id, true).await;
+        }
+        let _ = crate::vps::log_suspension(
+            &data.db,
+            vps,
+            0,
+            "auto-suspend",
+            &format!(
+                "RAM {mem_pct:.0}% >= {:.0}% for {} min",
+                AUTO_SUSPEND_RAM_PCT,
+                AUTO_SUSPEND_WINDOW_SECS / 60
+            ),
+        )
+        .await;
+        crate::security::audit::record(
+            &data.db,
+            0,
+            None,
+            "auto-suspend",
+            &vps.name,
+            if stopped { "ok" } else { "failed" },
+            &format!(
+                "RAM {mem_pct:.0}% sustained >= {:.0}% for {} min",
+                AUTO_SUSPEND_RAM_PCT,
+                AUTO_SUSPEND_WINDOW_SECS / 60
+            ),
+        )
+        .await;
+        tracing::warn!(
+            target: "tasks",
+            vps = %vps.name,
+            mem_pct = mem_pct,
+            "auto-suspend: sustained RAM pressure; VPS suspended"
+        );
+        if stopped {
+            suspended += 1;
+        }
+        trackers.remove(&vps.id);
+    }
+    Ok(suspended)
+}
+
+/// Auto-suspend loop: sample memory on every running VPS and suspend those
+/// pinned at/above the RAM threshold for the sustained window.
+async fn auto_suspend_loop(data: Arc<Data>, interval: Duration) {
+    let trackers: DashMap<String, i64> = DashMap::new();
+    loop {
+        tokio::time::sleep(interval).await;
+        if let Err(e) = auto_suspend_sweep(&data, &trackers).await {
+            tracing::warn!(target: "tasks", "auto-suspend sweep failed: {e}");
+        }
+    }
+}
+
 /// AI recovery loop: rule-based healing, cooldown-limited.
 async fn ai_recovery_loop(data: Arc<Data>, interval: Duration) {
     loop {
@@ -302,5 +451,62 @@ mod tests {
         };
         let enforced = sweep_spec_guards(&data).await.unwrap();
         assert_eq!(enforced, 0);
+    }
+
+    #[tokio::test]
+    async fn auto_suspend_on_empty_db() {
+        let db = crate::db::Db::connect_in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        std::env::set_var("DISCORD_TOKEN", "test-token-1234567890");
+        let cfg = Arc::new(crate::config::Config::from_env().unwrap());
+        let mut reg = crate::runtime::RuntimeRegistry::new();
+        reg.register("local", Arc::new(crate::runtime::mock::MockRuntime::new()));
+        let data = Data {
+            config: cfg,
+            db,
+            runtimes: Arc::new(reg),
+            redactor: Arc::new(crate::security::redaction::Redactor::new()),
+            started_at: Utc::now(),
+            prefixes: Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
+            card_authors: Arc::new(dashmap::DashMap::new()),
+        };
+        let trackers: DashMap<String, i64> = DashMap::new();
+        assert_eq!(auto_suspend_sweep(&data, &trackers).await.unwrap(), 0);
+    }
+
+    #[test]
+    fn auto_suspend_policy_starts_then_sustains() {
+        let now = 1_000_000;
+        // Below threshold: tracker stays cleared, never suspends.
+        assert_eq!(auto_suspend_step(None, now, 50.0), (None, false));
+        assert_eq!(auto_suspend_step(Some(now), now, 20.0), (None, false));
+        // First high sample starts the clock but does not suspend yet.
+        assert_eq!(auto_suspend_step(None, now, 90.0), (Some(now), false));
+        // Still inside the 5-minute window: keep waiting.
+        assert_eq!(
+            auto_suspend_step(Some(now), now + 120, 90.0),
+            (Some(now), false)
+        );
+        // Exactly at the window boundary: suspend.
+        assert_eq!(
+            auto_suspend_step(Some(now), now + AUTO_SUSPEND_WINDOW_SECS, 90.0),
+            (Some(now), true)
+        );
+        // Past the window: suspend.
+        assert_eq!(
+            auto_suspend_step(Some(now), now + 999, 85.0),
+            (Some(now), true)
+        );
+        // Threshold is inclusive at exactly 85%.
+        assert_eq!(
+            auto_suspend_step(
+                Some(now),
+                now + AUTO_SUSPEND_WINDOW_SECS,
+                AUTO_SUSPEND_RAM_PCT
+            ),
+            (Some(now), true)
+        );
+        // A dip below resets the streak even mid-window.
+        assert_eq!(auto_suspend_step(Some(now), now + 60, 84.9), (None, false));
     }
 }

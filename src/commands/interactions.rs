@@ -485,13 +485,14 @@ async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resul
     let guild = ctx.interaction.guild_id.map(|g| g.get());
     let prefix = crate::commands::prefix_for(data, guild).await;
     let icons = ui::Icons::for_guild(ctx.interaction.guild_id);
+    let role = crate::commands::actor_for(data, ctx.user()).await.role();
     let action = parts.get(2).copied().unwrap_or("home");
     let arg = parts.get(3).copied().unwrap_or_default();
     let selected = selected_help_value(ctx);
     let card = match action {
         "home" | "overview" | "page" => {
             let page = arg.parse::<usize>().unwrap_or(0);
-            ui::help::help_overview(brand, &prefix, page, icons)
+            ui::help::help_overview(brand, &prefix, page, icons, role)
         }
         "cat" | "category" => {
             let page = parts
@@ -499,7 +500,7 @@ async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resul
                 .and_then(|p| p.parse::<usize>().ok())
                 .unwrap_or(0);
             let key = crate::commands::catalog::category_key(arg).unwrap_or(arg);
-            ui::help::help_category(brand, &prefix, key, page, icons)
+            ui::help::help_category(brand, &prefix, key, page, icons, role)
         }
         "cmd" | "command" => {
             let name = if arg.is_empty() {
@@ -507,9 +508,9 @@ async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resul
             } else {
                 arg.to_string()
             };
-            match crate::commands::catalog::find(&name) {
-                Some(cmd) => ui::help::help_command(brand, &prefix, cmd, icons),
-                None => ui::help::help_overview(brand, &prefix, 0, icons),
+            match crate::commands::catalog::find_visible(&name, role) {
+                Some(cmd) => ui::help::help_command(brand, &prefix, cmd, icons, role),
+                None => ui::help::help_overview(brand, &prefix, 0, icons, role),
             }
         }
         "select" => {
@@ -517,15 +518,15 @@ async fn help_jump(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resul
                 .as_deref()
                 .and_then(crate::commands::catalog::category_key);
             match key {
-                Some(key) => ui::help::help_category(brand, &prefix, key, 0, icons),
-                None => ui::help::help_overview(brand, &prefix, 0, icons),
+                Some(key) => ui::help::help_category(brand, &prefix, key, 0, icons, role),
+                None => ui::help::help_overview(brand, &prefix, 0, icons, role),
             }
         }
-        "quick" => ui::help::quick_help(brand, &prefix, icons),
+        "quick" => ui::help::quick_help(brand, &prefix, icons, role),
         // Placeholder id handed to duplicate edge buttons by `help_nav_row`;
         // they are disabled, but route them safely if one ever fires.
-        "nav" => ui::help::help_overview(brand, &prefix, 0, icons),
-        _ => ui::help::help_overview(brand, &prefix, 0, icons),
+        "nav" => ui::help::help_overview(brand, &prefix, 0, icons, role),
+        _ => ui::help::help_overview(brand, &prefix, 0, icons, role),
     };
     ctx.update_with(card).await;
     Ok(())

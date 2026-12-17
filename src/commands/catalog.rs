@@ -1,7 +1,7 @@
 //! Central command catalog: names, aliases, usage, examples, categories and
 //! permissions. Single source of truth for help, usage errors and RBAC.
 
-use crate::security::rbac::Permission;
+use crate::security::rbac::{Permission, Role};
 
 /// One catalog entry.
 #[derive(Debug, Clone, Copy)]
@@ -1436,6 +1436,43 @@ pub fn suggest(input: &str, max_distance: usize) -> Option<&'static CommandInfo>
 /// All commands in a category.
 pub fn by_category(category: &str) -> Vec<&'static CommandInfo> {
     COMMANDS.iter().filter(|c| c.category == category).collect()
+}
+
+/// Categories a non-admin user is allowed to see (VPS management only).
+const USER_CATEGORIES: &[&str] = &["vps", "access", "network", "os", "monitoring"];
+
+/// Whether `cmd` is visible to a user holding `role`.
+///
+/// A command must be runnable by the role, and non-admins only see the
+/// VPS-management categories — admins and owners see the entire catalog.
+pub fn visible(cmd: &CommandInfo, role: Role) -> bool {
+    if cmd.permission.min_role() > role {
+        return false;
+    }
+    role >= Role::Admin || USER_CATEGORIES.contains(&cmd.category)
+}
+
+/// Categories visible to `role` that still contain at least one command.
+pub fn visible_categories(role: Role) -> Vec<(&'static str, &'static str)> {
+    CATEGORIES
+        .iter()
+        .copied()
+        .filter(|(key, _)| role >= Role::Admin || USER_CATEGORIES.contains(key))
+        .filter(|(key, _)| by_category(key).iter().any(|c| visible(c, role)))
+        .collect()
+}
+
+/// Commands in `category` that are visible to `role`.
+pub fn visible_by_category(category: &str, role: Role) -> Vec<&'static CommandInfo> {
+    by_category(category)
+        .into_iter()
+        .filter(|c| visible(c, role))
+        .collect()
+}
+
+/// Resolve a command name/alias only if it is visible to `role`.
+pub fn find_visible(name: &str, role: Role) -> Option<&'static CommandInfo> {
+    find(name).filter(|c| visible(c, role))
 }
 
 /// Resolve a category key or display name to its canonical key.

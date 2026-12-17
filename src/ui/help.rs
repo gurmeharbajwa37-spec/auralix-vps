@@ -10,34 +10,45 @@ use super::components;
 use super::emoji::Icons;
 use super::tokens;
 use crate::commands::catalog::{self, CommandInfo};
+use crate::security::rbac::Role;
 
 const CATEGORIES_PER_PAGE: usize = 5;
 const COMMANDS_PER_PAGE: usize = 10;
 
-fn category_options() -> Vec<(String, String, usize)> {
-    catalog::CATEGORIES
+/// Category dropdown options visible to `role`, with visible command counts.
+fn category_options(role: Role) -> Vec<(String, String, usize)> {
+    catalog::visible_categories(role)
         .iter()
         .map(|(key, name)| {
             (
                 (*key).to_string(),
                 (*name).to_string(),
-                catalog::by_category(key).len(),
+                catalog::visible_by_category(key, role).len(),
             )
         })
         .collect()
 }
 
+/// Total number of commands visible to `role`.
+fn visible_command_count(role: Role) -> usize {
+    catalog::COMMANDS
+        .iter()
+        .filter(|c| catalog::visible(c, role))
+        .count()
+}
+
 /// Category overview card for one page.
-pub fn help_overview(brand: &str, prefix: &str, page: usize, icons: Icons) -> Card {
-    let total_pages = components::page_count(catalog::CATEGORIES.len(), CATEGORIES_PER_PAGE);
+pub fn help_overview(brand: &str, prefix: &str, page: usize, icons: Icons, role: Role) -> Card {
+    let cats = catalog::visible_categories(role);
+    let total_pages = components::page_count(cats.len(), CATEGORIES_PER_PAGE);
     let page = page.min(total_pages - 1);
     let start = page * CATEGORIES_PER_PAGE;
-    let end = (start + CATEGORIES_PER_PAGE).min(catalog::CATEGORIES.len());
+    let end = (start + CATEGORIES_PER_PAGE).min(cats.len());
     let mut desc = format!(
         "Browse a category below, or run `{prefix}help <command>` for details on one command.\n\n"
     );
-    for (key, name) in &catalog::CATEGORIES[start..end] {
-        let cmds = catalog::by_category(key);
+    for (key, name) in &cats[start..end] {
+        let cmds = catalog::visible_by_category(key, role);
         let samples = cmds
             .iter()
             .take(4)
@@ -53,8 +64,8 @@ pub fn help_overview(brand: &str, prefix: &str, page: usize, icons: Icons) -> Ca
         "Page **{}/{}** \u{2022} {} commands in {} categories\nCurrent prefix: `{prefix}`",
         page + 1,
         total_pages,
-        catalog::COMMANDS.len(),
-        catalog::CATEGORIES.len()
+        visible_command_count(role),
+        cats.len()
     ));
     let prev_id = format!("aur:help:home:{}", page.saturating_sub(1));
     let next_id = format!("aur:help:home:{}", (page + 1).min(total_pages - 1));
@@ -77,13 +88,20 @@ pub fn help_overview(brand: &str, prefix: &str, page: usize, icons: Icons) -> Ca
                 brand,
             )
         })
-        .components(vec![components::help_select(&category_options()), nav])
+        .components(vec![components::help_select(&category_options(role)), nav])
 }
 
 /// Category detail card for one page of commands.
-pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize, icons: Icons) -> Card {
+pub fn help_category(
+    brand: &str,
+    prefix: &str,
+    category: &str,
+    page: usize,
+    icons: Icons,
+    role: Role,
+) -> Card {
     let key = catalog::category_key(category).unwrap_or(category);
-    let cmds = catalog::by_category(key);
+    let cmds = catalog::visible_by_category(key, role);
     let name = catalog::category_name(key);
     let total_pages = components::page_count(cmds.len(), COMMANDS_PER_PAGE);
     let page = page.min(total_pages - 1);
@@ -122,7 +140,7 @@ pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize, ico
             .collect();
         rows.push(components::help_command_select(&options));
     }
-    rows.push(components::help_select(&category_options()));
+    rows.push(components::help_select(&category_options(role)));
     let prev_id = format!("aur:help:cat:{key}:{}", page.saturating_sub(1));
     let next_id = format!("aur:help:cat:{key}:{}", (page + 1).min(total_pages - 1));
     rows.push(components::help_nav_row(
@@ -148,7 +166,13 @@ pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize, ico
 }
 
 /// Single command detail card: usage, aliases, permission, example.
-pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo, icons: Icons) -> Card {
+pub fn help_command(
+    brand: &str,
+    prefix: &str,
+    cmd: &CommandInfo,
+    icons: Icons,
+    role: Role,
+) -> Card {
     let mut aliases = cmd.aliases.join(", ");
     if aliases.is_empty() {
         aliases = "\u{2014}".into();
@@ -179,7 +203,7 @@ pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo, icons: Icons) 
             )
         })
         .components(vec![
-            components::help_select(&category_options()),
+            components::help_select(&category_options(role)),
             components::help_back_row(&back_id, &back_label, "aur:help:home:0", icons),
         ])
 }
@@ -191,9 +215,16 @@ pub fn help_search(
     query: &str,
     results: &[&CommandInfo],
     icons: Icons,
+    role: Role,
 ) -> Card {
+    // Only surface commands this role is allowed to see.
+    let results: Vec<&CommandInfo> = results
+        .iter()
+        .copied()
+        .filter(|c| catalog::visible(c, role))
+        .collect();
     let suggestion = if results.is_empty() {
-        catalog::suggest(query, 3)
+        catalog::suggest(query, 3).filter(|c| catalog::visible(c, role))
     } else {
         None
     };
@@ -206,7 +237,7 @@ pub fn help_search(
         }
     } else {
         let mut out = format!("Found **{}** command(s) for `{query}`:\n\n", results.len());
-        for c in results {
+        for c in &results {
             out.push_str(&format!(
                 "`{prefix}{}` \u{2014} {}\n",
                 c.name, c.description
@@ -254,13 +285,14 @@ pub fn help_search(
 }
 
 /// Quick help card: the essential commands.
-pub fn quick_help(brand: &str, prefix: &str, icons: Icons) -> Card {
+pub fn quick_help(brand: &str, prefix: &str, icons: Icons, role: Role) -> Card {
     let essential = [
         "create", "myvps", "vpsinfo", "ssh", "ports", "help", "status",
     ];
     let desc = essential
         .iter()
         .filter_map(|n| catalog::find(n))
+        .filter(|c| catalog::visible(c, role))
         .map(|c| format!("`{prefix}{:<12}` \u{2014} {}", c.name, c.description))
         .collect::<Vec<_>>()
         .join("\n");
@@ -275,7 +307,7 @@ pub fn quick_help(brand: &str, prefix: &str, icons: Icons) -> Card {
             )
         })
         .components(vec![
-            components::help_select(&category_options()),
+            components::help_select(&category_options(role)),
             components::help_back_row("aur:help:home:0", "", "aur:help:home:0", icons),
         ])
 }
@@ -290,7 +322,7 @@ mod tests {
 
     #[test]
     fn overview_renders_select_and_working_pager() {
-        let card = help_overview("Auralix VPS", "&", 0, Icons::none());
+        let card = help_overview("Auralix VPS", "&", 0, Icons::none(), Role::Admin);
         assert!(card.embed.is_some());
         assert_eq!(card.components.len(), 2);
         let json = components_json(&card);
@@ -309,9 +341,9 @@ mod tests {
 
     #[test]
     fn overview_paginates_categories() {
-        let p0 = help_overview("brand", "&", 0, Icons::none());
-        let p1 = help_overview("brand", "&", 1, Icons::none());
-        let p2 = help_overview("brand", "&", 99, Icons::none());
+        let p0 = help_overview("brand", "&", 0, Icons::none(), Role::Admin);
+        let p1 = help_overview("brand", "&", 1, Icons::none(), Role::Admin);
+        let p2 = help_overview("brand", "&", 99, Icons::none(), Role::Admin);
         let j0 = components_json(&p0);
         assert!(j0.contains("\"custom_id\":\"aur:help:home:1\""), "{j0}");
         assert!(!j0.contains("\"custom_id\":\"aur:help:home:2\""), "{j0}");
@@ -325,7 +357,7 @@ mod tests {
 
     #[test]
     fn category_card_has_commands_select_and_navigation() {
-        let cat = help_category("brand", "&", "VPS lifecycle", 0, Icons::none());
+        let cat = help_category("brand", "&", "VPS lifecycle", 0, Icons::none(), Role::Admin);
         assert!(cat.embed.is_some());
         assert_eq!(cat.components.len(), 3);
         let json = components_json(&cat);
@@ -338,7 +370,7 @@ mod tests {
         );
         assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
         // Page 1 exists for the large vps category and points back to page 0.
-        let page1 = help_category("brand", "&", "vps", 1, Icons::none());
+        let page1 = help_category("brand", "&", "vps", 1, Icons::none(), Role::Admin);
         let j1 = components_json(&page1);
         assert!(j1.contains("\"custom_id\":\"aur:help:cat:vps:0\""), "{j1}");
     }
@@ -346,7 +378,7 @@ mod tests {
     #[test]
     fn command_card_has_back_links() {
         let cmd = catalog::find("deploy").expect("deploy");
-        let c = help_command("brand", "&", cmd, Icons::none());
+        let c = help_command("brand", "&", cmd, Icons::none(), Role::Admin);
         assert!(c.embed.is_some());
         let json = components_json(&c);
         assert!(
@@ -359,7 +391,7 @@ mod tests {
 
     #[test]
     fn search_card_is_interactive() {
-        let empty = help_search("brand", "&", "zzz", &[], Icons::none());
+        let empty = help_search("brand", "&", "zzz", &[], Icons::none(), Role::Admin);
         assert!(empty.embed.is_some());
         let empty_json = components_json(&empty);
         assert!(
@@ -367,13 +399,13 @@ mod tests {
             "{empty_json}"
         );
         let hits = catalog::by_category("vps");
-        let card = help_search("brand", "&", "web", &hits, Icons::none());
+        let card = help_search("brand", "&", "web", &hits, Icons::none(), Role::Admin);
         assert!(card.embed.is_some());
         let json = components_json(&card);
         assert!(json.contains("aur:help:command"), "{json}");
         assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
         // A close typo offers a button opening the suggested command.
-        let typo = help_search("brand", "&", "hlep", &[], Icons::none());
+        let typo = help_search("brand", "&", "hlep", &[], Icons::none(), Role::Admin);
         let typo_json = components_json(&typo);
         assert!(
             typo_json.contains("\"custom_id\":\"aur:help:cmd:help\""),
@@ -383,7 +415,7 @@ mod tests {
 
     #[test]
     fn quick_help_opens_real_overview() {
-        let card = quick_help("brand", "&", Icons::none());
+        let card = quick_help("brand", "&", Icons::none(), Role::Admin);
         let json = components_json(&card);
         assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
         assert!(!json.contains("aur:help:cat:general"), "{json}");
@@ -419,7 +451,7 @@ mod tests {
     fn no_help_card_repeats_a_custom_id() {
         for page in 0..components::page_count(catalog::CATEGORIES.len(), CATEGORIES_PER_PAGE) {
             assert_unique_ids(
-                &help_overview("brand", "&", page, Icons::none()),
+                &help_overview("brand", "&", page, Icons::none(), Role::Admin),
                 &format!("overview {page}"),
             );
         }
@@ -427,31 +459,34 @@ mod tests {
             let pages = components::page_count(catalog::by_category(key).len(), COMMANDS_PER_PAGE);
             for page in 0..pages {
                 assert_unique_ids(
-                    &help_category("brand", "&", key, page, Icons::none()),
+                    &help_category("brand", "&", key, page, Icons::none(), Role::Admin),
                     &format!("category {key} page {page}"),
                 );
             }
         }
         for cmd in catalog::COMMANDS {
             assert_unique_ids(
-                &help_command("brand", "&", cmd, Icons::none()),
+                &help_command("brand", "&", cmd, Icons::none(), Role::Admin),
                 &format!("command {}", cmd.name),
             );
         }
         let hits = catalog::by_category("vps");
         assert_unique_ids(
-            &help_search("brand", "&", "web", &hits, Icons::none()),
+            &help_search("brand", "&", "web", &hits, Icons::none(), Role::Admin),
             "search hits",
         );
         assert_unique_ids(
-            &help_search("brand", "&", "zzz", &[], Icons::none()),
+            &help_search("brand", "&", "zzz", &[], Icons::none(), Role::Admin),
             "search empty",
         );
         assert_unique_ids(
-            &help_search("brand", "&", "hlep", &[], Icons::none()),
+            &help_search("brand", "&", "hlep", &[], Icons::none(), Role::Admin),
             "search typo",
         );
-        assert_unique_ids(&quick_help("brand", "&", Icons::none()), "quick help");
+        assert_unique_ids(
+            &quick_help("brand", "&", Icons::none(), Role::Admin),
+            "quick help",
+        );
     }
 
     #[test]

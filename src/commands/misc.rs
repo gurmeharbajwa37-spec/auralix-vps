@@ -25,12 +25,13 @@ pub async fn help(
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
     let icons = ui::Icons::for_guild(ctx.guild_id());
+    let role = super::actor_for(data, ctx.author().id.get()).await.role();
     let card = match query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(q) => {
-            if let Some(cmd) = catalog::find(q) {
-                ui::help::help_command(&data.config.brand, &prefix, cmd, icons)
+            if let Some(cmd) = catalog::find_visible(q, role) {
+                ui::help::help_command(&data.config.brand, &prefix, cmd, icons, role)
             } else if let Some(key) = catalog::category_key(q) {
-                ui::help::help_category(&data.config.brand, &prefix, key, 0, icons)
+                ui::help::help_category(&data.config.brand, &prefix, key, 0, icons, role)
             } else {
                 let results: Vec<&catalog::CommandInfo> = catalog::COMMANDS
                     .iter()
@@ -42,10 +43,10 @@ pub async fn help(
                     })
                     .take(12)
                     .collect();
-                ui::help::help_search(&data.config.brand, &prefix, q, &results, icons)
+                ui::help::help_search(&data.config.brand, &prefix, q, &results, icons, role)
             }
         }
-        None => ui::help::help_overview(&data.config.brand, &prefix, 0, icons),
+        None => ui::help::help_overview(&data.config.brand, &prefix, 0, icons, role),
     };
     super::send_card(ctx, card).await?;
     Ok(())
@@ -60,9 +61,10 @@ pub async fn quickhelp(ctx: Context<'_>) -> Result<(), Error> {
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
     let icons = ui::Icons::for_guild(ctx.guild_id());
+    let role = super::actor_for(data, ctx.author().id.get()).await.role();
     super::send_card(
         ctx,
-        ui::help::quick_help(&data.config.brand, &prefix, icons),
+        ui::help::quick_help(&data.config.brand, &prefix, icons, role),
     )
     .await?;
     Ok(())
@@ -80,15 +82,16 @@ pub async fn commands(
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
     let icons = ui::Icons::for_guild(ctx.guild_id());
+    let role = super::actor_for(data, ctx.author().id.get()).await.role();
     let card = match category.as_deref().and_then(catalog::category_key) {
-        Some(cat) => ui::help::help_category(&data.config.brand, &prefix, cat, 0, icons),
+        Some(cat) => ui::help::help_category(&data.config.brand, &prefix, cat, 0, icons, role),
         None => {
-            let desc = catalog::CATEGORIES
+            let desc = catalog::visible_categories(role)
                 .iter()
                 .map(|(k, n)| {
                     format!(
                         "**{n}** \u{2022} `{prefix}commands {k}` ({})",
-                        catalog::by_category(k).len()
+                        catalog::visible_by_category(k, role).len()
                     )
                 })
                 .collect::<Vec<_>>()

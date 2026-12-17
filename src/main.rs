@@ -172,8 +172,28 @@ async fn main() -> anyhow::Result<()> {
                     Arc::new(data.clone()),
                     ctx.clone(),
                 ));
-                // Background tasks.
-                auralix_vps::tasks::spawn_all(Arc::new(data.clone())).await;
+                // Background tasks (with the HTTP client so auto-suspend can
+                // post to the per-guild private log channels).
+                auralix_vps::tasks::spawn_all(Arc::new(data.clone()), ctx.http.clone()).await;
+                // Best-effort: pre-create the private log channels in every
+                // cached server so they exist before the first event. Failures
+                // are non-fatal; channels are also created on demand.
+                for gid in ctx.cache.guilds() {
+                    let http = ctx.http.clone();
+                    let data = data.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) =
+                            auralix_vps::logging::channels::ensure_log_channels(&data, &http, gid)
+                                .await
+                        {
+                            tracing::debug!(
+                                target: "logging",
+                                guild = %gid,
+                                "startup log-channel provisioning skipped: {e}"
+                            );
+                        }
+                    });
+                }
                 // Optional health endpoint.
                 if data.config.health_enabled {
                     tokio::spawn(auralix_vps::health_server::serve(Arc::new(data.clone())));

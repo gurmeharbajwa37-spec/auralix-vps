@@ -23,6 +23,38 @@ async fn usage_card(ctx: Context<'_>, command: &'static str) -> ui::Card {
     )
 }
 
+/// Best-effort post a suspension event to the guild's private log channel.
+async fn log_suspension(ctx: &Context<'_>, vps_name: &str, action: &str, detail: &str) {
+    let Some(gid) = ctx.guild_id().map(|g| g.get()) else {
+        return;
+    };
+    crate::logging::channels::log_event(
+        ctx.data(),
+        ctx.http(),
+        gid,
+        crate::logging::channels::LogKind::Suspension,
+        &format!("{action}: {vps_name}"),
+        detail,
+    )
+    .await;
+}
+
+/// Best-effort post a monitoring event to the guild's private log channel.
+async fn log_monitoring(ctx: &Context<'_>, title: &str, detail: &str) {
+    let Some(gid) = ctx.guild_id().map(|g| g.get()) else {
+        return;
+    };
+    crate::logging::channels::log_event(
+        ctx.data(),
+        ctx.http(),
+        gid,
+        crate::logging::channels::LogKind::Monitoring,
+        title,
+        detail,
+    )
+    .await;
+}
+
 /// Admin: extend expiry of any VPS.
 #[poise::command(prefix_command, rename = "renew-vps")]
 pub async fn renew_vps(
@@ -350,6 +382,16 @@ pub async fn resource_add(
                         ),
                     )
                     .await;
+                    log_monitoring(
+                        &ctx,
+                        &format!("Resources added: {}", updated.name),
+                        &format!(
+                            "<@{actor}> added {cpu} vCPU / {ram_gb} GB RAM / {disk_gb} GB disk to **{}**.\nNow: {} vCPU / {} MiB / {} GiB.",
+                            updated.name, updated.cpu, updated.memory_mb, updated.disk_gb,
+                            actor = ctx.author().id.get(),
+                        ),
+                    )
+                    .await;
                     handle
                         .edit(
                             ctx,
@@ -521,6 +563,17 @@ pub async fn suspend_vps(
                 &why,
             )
             .await;
+            log_suspension(
+                &ctx,
+                &row.name,
+                "VPS suspended",
+                &format!(
+                    "**{}** was suspended by <@{}>.\nReason: {why}",
+                    row.name,
+                    ctx.author().id.get()
+                ),
+            )
+            .await;
             handle
                 .edit(
                     ctx,
@@ -582,6 +635,17 @@ pub async fn unsuspend_vps(ctx: Context<'_>, name: Option<String>) -> Result<(),
             vps::log_suspension(&data.db, &row, ctx.author().id.get(), "unsuspend", "").await?;
             match res {
                 Ok(_) => {
+                    log_suspension(
+                        &ctx,
+                        &row.name,
+                        "VPS resumed",
+                        &format!(
+                            "**{}** was resumed by <@{}>.",
+                            row.name,
+                            ctx.author().id.get()
+                        ),
+                    )
+                    .await;
                     handle
                         .edit(
                             ctx,
@@ -727,6 +791,21 @@ pub async fn suspend_user(
             "suspended={} failed={} reason={why}",
             suspended.len(),
             failed.len()
+        ),
+    )
+    .await;
+    log_suspension(
+        &ctx,
+        &format!("<@{target}> ({} instance{})", suspended.len(), if suspended.len() == 1 { "" } else { "s" }),
+        "User suspended",
+        &format!(
+            "<@{actor}> suspended all of <@{target}>'s VPS instances.\nSuspended: {}\nReason: {why}",
+            if suspended.is_empty() {
+                "none".to_string()
+            } else {
+                suspended.join(", ")
+            },
+            actor = ctx.author().id.get(),
         ),
     )
     .await;

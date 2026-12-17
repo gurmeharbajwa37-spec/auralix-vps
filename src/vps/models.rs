@@ -14,6 +14,8 @@ pub struct Vps {
     pub name: String,
     /// Owner Discord user id.
     pub owner_id: u64,
+    /// Guild the VPS was deployed in, when known (used to route log events).
+    pub guild_id: Option<u64>,
     /// Node name.
     pub node: String,
     /// Runtime backend string (mock/lxd/incus).
@@ -61,6 +63,9 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Vps {
             id: row.try_get("id")?,
             name: row.try_get("name")?,
             owner_id: owner_str.parse().unwrap_or(0),
+            guild_id: row
+                .try_get::<Option<String>, _>("guild_id")?
+                .and_then(|g| g.parse().ok()),
             node: row.try_get("node")?,
             runtime: row.try_get("runtime")?,
             image: row.try_get("image")?,
@@ -149,6 +154,7 @@ mod tests {
             id: "vps-abcd".into(),
             name: "web-1".into(),
             owner_id: 1,
+            guild_id: None,
             node: "local".into(),
             runtime: "mock".into(),
             image: "ubuntu:24.04".into(),

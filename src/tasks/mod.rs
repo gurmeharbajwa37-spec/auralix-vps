@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use dashmap::DashMap;
+use poise::serenity_prelude as serenity;
 
 use crate::commands::Data;
 
@@ -19,8 +20,9 @@ pub const AUTO_SUSPEND_WINDOW_SECS: i64 = 300;
 const AUTO_SUSPEND_INTERVAL_SECS: u64 = 30;
 
 /// Spawn every background task. Each loop logs its own failures and keeps
-/// running; none of them can take the process down.
-pub async fn spawn_all(data: Arc<Data>) {
+/// running; none of them can take the process down. `http` lets the
+/// auto-suspend loop post to the per-guild private log channels.
+pub async fn spawn_all(data: Arc<Data>, http: Arc<serenity::Http>) {
     let sweep_secs = data.config.expire_sweep_secs.max(60);
     tokio::spawn(expiration_loop(
         data.clone(),
@@ -31,6 +33,7 @@ pub async fn spawn_all(data: Arc<Data>) {
     tokio::spawn(spec_guard_loop(data.clone(), Duration::from_secs(30)));
     tokio::spawn(auto_suspend_loop(
         data.clone(),
+        http.clone(),
         Duration::from_secs(AUTO_SUSPEND_INTERVAL_SECS),
     ));
     if data.config.ai_enabled {
@@ -290,11 +293,13 @@ fn auto_suspend_step(tracker: Option<i64>, now: i64, mem_pct: f64) -> (Option<i6
 /// has been pinned there for [`AUTO_SUSPEND_WINDOW_SECS`] or more.
 ///
 /// `trackers` maps VPS id -> timestamp of the first sample in the current
-/// continuous high-RAM stretch; it persists across sweeps. Returns the number
-/// of VPS suspended by this sweep.
+/// continuous high-RAM stretch; it persists across sweeps. `http` (when
+/// provided) is used to post each suspension to the owning guild's private log
+/// channel. Returns the number of VPS suspended by this sweep.
 pub async fn auto_suspend_sweep(
     data: &Data,
     trackers: &DashMap<String, i64>,
+    http: Option<&serenity::Http>,
 ) -> crate::errors::Result<usize> {
     let now = Utc::now().timestamp();
     let all = crate::vps::repo::list_all(data.db.pool()).await?;
@@ -375,6 +380,24 @@ pub async fn auto_suspend_sweep(
         );
         if stopped {
             suspended += 1;
+            // Post to the owning guild's private suspension log channel.
+            if let (Some(gid), Some(http)) = (vps.guild_id, http) {
+                crate::logging::channels::log_event(
+                    data,
+                    http,
+                    gid,
+                    crate::logging::channels::LogKind::Suspension,
+                    &format!("Auto-suspended: {}", vps.name),
+                    &format!(
+                        "**{}** was auto-suspended: RAM stayed at {:.0}% (>= {:.0}%) for {} minutes.",
+                        vps.name,
+                        mem_pct,
+                        AUTO_SUSPEND_RAM_PCT,
+                        AUTO_SUSPEND_WINDOW_SECS / 60
+                    ),
+                )
+                .await;
+            }
         }
         trackers.remove(&vps.id);
     }
@@ -383,11 +406,11 @@ pub async fn auto_suspend_sweep(
 
 /// Auto-suspend loop: sample memory on every running VPS and suspend those
 /// pinned at/above the RAM threshold for the sustained window.
-async fn auto_suspend_loop(data: Arc<Data>, interval: Duration) {
+async fn auto_suspend_loop(data: Arc<Data>, http: Arc<serenity::Http>, interval: Duration) {
     let trackers: DashMap<String, i64> = DashMap::new();
     loop {
         tokio::time::sleep(interval).await;
-        if let Err(e) = auto_suspend_sweep(&data, &trackers).await {
+        if let Err(e) = auto_suspend_sweep(&data, &trackers, Some(http.as_ref())).await {
             tracing::warn!(target: "tasks", "auto-suspend sweep failed: {e}");
         }
     }
@@ -471,7 +494,7 @@ mod tests {
             card_authors: Arc::new(dashmap::DashMap::new()),
         };
         let trackers: DashMap<String, i64> = DashMap::new();
-        assert_eq!(auto_suspend_sweep(&data, &trackers).await.unwrap(), 0);
+        assert_eq!(auto_suspend_sweep(&data, &trackers, None).await.unwrap(), 0);
     }
 
     #[test]

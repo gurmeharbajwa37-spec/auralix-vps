@@ -14,6 +14,12 @@ pub struct GuildSettings {
     pub prefix: String,
     /// Audit log channel.
     pub log_channel_id: Option<String>,
+    /// Private creation log channel.
+    pub log_creation_channel: Option<String>,
+    /// Private monitoring log channel.
+    pub log_monitoring_channel: Option<String>,
+    /// Private suspension log channel.
+    pub log_suspension_channel: Option<String>,
     /// Message of the day.
     pub motd: Option<String>,
     /// Maintenance flag.
@@ -139,6 +145,49 @@ pub async fn set_log_channel(pool: &SqlitePool, guild_id: u64, channel_id: u64) 
         .bind(guild_id.to_string())
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// Store the three private log channel ids for a guild (any `None` leaves the
+/// existing value untouched).
+pub async fn set_log_channels(
+    pool: &SqlitePool,
+    guild_id: u64,
+    creation: Option<u64>,
+    monitoring: Option<u64>,
+    suspension: Option<u64>,
+) -> Result<()> {
+    get_or_create(pool, guild_id).await?;
+    if let Some(id) = creation {
+        sqlx::query(
+            "UPDATE guild_settings SET log_creation_channel = ?, updated_at = ? WHERE guild_id = ?",
+        )
+        .bind(id.to_string())
+        .bind(Utc::now().timestamp())
+        .bind(guild_id.to_string())
+        .execute(pool)
+        .await?;
+    }
+    if let Some(id) = monitoring {
+        sqlx::query(
+            "UPDATE guild_settings SET log_monitoring_channel = ?, updated_at = ? WHERE guild_id = ?",
+        )
+        .bind(id.to_string())
+        .bind(Utc::now().timestamp())
+        .bind(guild_id.to_string())
+        .execute(pool)
+        .await?;
+    }
+    if let Some(id) = suspension {
+        sqlx::query(
+            "UPDATE guild_settings SET log_suspension_channel = ?, updated_at = ? WHERE guild_id = ?",
+        )
+        .bind(id.to_string())
+        .bind(Utc::now().timestamp())
+        .bind(guild_id.to_string())
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 

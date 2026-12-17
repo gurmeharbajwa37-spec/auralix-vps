@@ -342,6 +342,7 @@ mod tests {
             id: "vps-1".into(),
             name: "web-1".into(),
             owner_id: 1,
+            guild_id: None,
             node: "local".into(),
             runtime: "mock".into(),
             image: "ubuntu:24.04".into(),

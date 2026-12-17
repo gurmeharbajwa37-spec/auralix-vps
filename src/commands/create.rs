@@ -602,6 +602,28 @@ async fn run_deploy(
     drop(tx);
     let _ = editor.await;
 
+    // Record the creation in the guild's private log channel, when known.
+    if let Some(gid) = flow.guild_id {
+        crate::logging::channels::log_event(
+            &data,
+            &http,
+            gid,
+            crate::logging::channels::LogKind::Creation,
+            &format!("VPS created: {}", row.name),
+            &format!(
+                "**{}** was created for <@{}>.\nOS: {}\nResources: {} GB RAM / {} vCPU / {} GB disk\nNode: {}",
+                row.name,
+                flow.owner_id,
+                image.label,
+                flow.memory_mb / 1024,
+                flow.cpu,
+                flow.disk_gb,
+                row.node
+            ),
+        )
+        .await;
+    }
+
     // A VPS an admin/owner deployed on behalf of another user has no reachable
     // public IP to hand out, so open a Pinggy tunnel and send Termius-ready
     // login details instead of an address. Self-deployed VPS keep the plain

@@ -9,13 +9,14 @@ use crate::vps::models::Vps;
 /// Insert a new VPS row in `creating` state.
 pub async fn insert(pool: &SqlitePool, v: &Vps) -> Result<()> {
     sqlx::query(
-        "INSERT INTO vps (id, name, owner_id, node, runtime, image, os, status, cpu, memory_mb,
-         disk_gb, ip, port, meta, created_at, updated_at, expires_at, suspended, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO vps (id, name, owner_id, guild_id, node, runtime, image, os, status, cpu,
+         memory_mb, disk_gb, ip, port, meta, created_at, updated_at, expires_at, suspended, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&v.id)
     .bind(&v.name)
     .bind(v.owner_id.to_string())
+    .bind(v.guild_id.map(|g| g.to_string()))
     .bind(&v.node)
     .bind(&v.runtime)
     .bind(&v.image)
@@ -268,6 +269,8 @@ pub fn draft(
         id: name.clone(),
         name,
         owner_id,
+        // Guild association is filled in by the caller (create flow) when known.
+        guild_id: None,
         node: node.to_string(),
         runtime: runtime.to_string(),
         image: image.to_string(),

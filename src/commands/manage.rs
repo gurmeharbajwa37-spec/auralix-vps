@@ -1532,6 +1532,7 @@ mod tests {
             id: "vps-test1234".into(),
             name: "web-1".into(),
             owner_id: 42,
+            guild_id: None,
             node: "local".into(),
             runtime: "incus".into(),
             image: "images:debian/12".into(),

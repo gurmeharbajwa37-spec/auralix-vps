@@ -1,5 +1,7 @@
-//! Logging helpers: audit channel dispatch, per-VPS lifecycle logs and
-//! persisted update notes.
+//! Logging helpers: audit channel dispatch, per-VPS lifecycle logs, private
+//! per-guild log channels and persisted update notes.
+
+pub mod channels;
 
 use sqlx::SqlitePool;
 

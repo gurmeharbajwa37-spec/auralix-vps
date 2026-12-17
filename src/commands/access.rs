@@ -1675,6 +1675,7 @@ mod tests {
             id: "vps-direct-1".into(),
             name: "web-direct-1".into(),
             owner_id: 1,
+            guild_id: None,
             node: "local".into(),
             runtime: "mock".into(),
             image: "img".into(),

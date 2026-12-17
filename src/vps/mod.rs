@@ -96,7 +96,7 @@ pub async fn create_vps_on(
     }
 
     let runtime = runtimes.for_node(node)?;
-    let vps = repo::draft(
+    let mut vps = repo::draft(
         name,
         owner_id,
         node,
@@ -109,6 +109,9 @@ pub async fn create_vps_on(
         source,
         Some(expiry::compute_expiry(Utc::now(), cfg.expire_default_days)),
     );
+    // Remember the guild so fleet-wide events (suspension, monitoring) can be
+    // routed to this server's private log channels.
+    vps.guild_id = guild_id;
     repo::insert(db.pool(), &vps).await?;
 
     progress("Queued \u{2014} waiting to start", 10.0);
@@ -158,11 +161,9 @@ pub async fn create_vps_on(
     }
     progress("Created \u{2014} finishing access setup", 100.0);
 
-    let mut vps = vps;
     vps.status = "running".into();
     vps.ip = ip.or(created.ip);
     tracing::info!(target: "vps", "created {} ({}) for user {}", vps.name, vps.id, owner_id);
-    let _ = guild_id;
     Ok(vps)
 }
 

@@ -64,6 +64,22 @@ impl Icons {
         })
     }
 
+    /// Guild-aware Discord emoji markdown for use inside embed text.
+    ///
+    /// Returns `<:aur_key:id>` when this guild has the emoji cached, otherwise
+    /// the Unicode `fallback` glyph.
+    pub fn markdown(&self, key: &str, fallback: &str) -> String {
+        let Some(guild) = self.guild else {
+            return fallback.to_string();
+        };
+        let name = format!("{EMOJI_PREFIX}{key}");
+        let map = cache().read();
+        match map.get(&guild).and_then(|set| set.get(&name)) {
+            Some(id) => format!("<:{name}:{id}>"),
+            None => fallback.to_string(),
+        }
+    }
+
     /// Build a button with `label` and the icon identified by `key`.
     ///
     /// Uses the guild's custom emoji when available; otherwise prepends the

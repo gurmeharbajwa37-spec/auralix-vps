@@ -7,6 +7,7 @@
 
 use super::card::{base_embed, Card};
 use super::components;
+use super::emoji::Icons;
 use super::tokens;
 use crate::commands::catalog::{self, CommandInfo};
 
@@ -27,7 +28,7 @@ fn category_options() -> Vec<(String, String, usize)> {
 }
 
 /// Category overview card for one page.
-pub fn help_overview(brand: &str, prefix: &str, page: usize) -> Card {
+pub fn help_overview(brand: &str, prefix: &str, page: usize, icons: Icons) -> Card {
     let total_pages = components::page_count(catalog::CATEGORIES.len(), CATEGORIES_PER_PAGE);
     let page = page.min(total_pages - 1);
     let start = page * CATEGORIES_PER_PAGE;
@@ -64,11 +65,15 @@ pub fn help_overview(brand: &str, prefix: &str, page: usize) -> Card {
         page == 0,
         &next_id,
         page + 1 >= total_pages,
+        icons,
     );
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!("Help \u{2022} {brand}"),
+                format!(
+                    "{} Help \u{2022} {brand}",
+                    icons.markdown("help", "\u{2753}")
+                ),
                 desc,
                 tokens::ACCENT,
                 "help",
@@ -79,7 +84,7 @@ pub fn help_overview(brand: &str, prefix: &str, page: usize) -> Card {
 }
 
 /// Category detail card for one page of commands.
-pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize) -> Card {
+pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize, icons: Icons) -> Card {
     let key = catalog::category_key(category).unwrap_or(category);
     let cmds = catalog::by_category(key);
     let name = catalog::category_name(key);
@@ -130,11 +135,15 @@ pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize) -> 
         false,
         &next_id,
         page + 1 >= total_pages,
+        icons,
     ));
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!("{name} \u{2022} Help"),
+                format!(
+                    "{} {name} \u{2022} Help",
+                    icons.markdown("help", "\u{2753}")
+                ),
                 desc,
                 tokens::INFO,
                 "help",
@@ -145,7 +154,7 @@ pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize) -> 
 }
 
 /// Single command detail card: usage, aliases, permission, example.
-pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo) -> Card {
+pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo, icons: Icons) -> Card {
     let mut aliases = cmd.aliases.join(", ");
     if aliases.is_empty() {
         aliases = "\u{2014}".into();
@@ -156,10 +165,7 @@ pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo) -> Card {
         .collect::<Vec<_>>()
         .join(", ");
     let back_id = format!("aur:help:cat:{}:0", cmd.category);
-    let back_label = format!(
-        "\u{21A9}\u{FE0F} Back to {}",
-        catalog::category_name(cmd.category)
-    );
+    let back_label = format!("Back to {}", catalog::category_name(cmd.category));
     Card::new()
         .embed(|_e| {
             base_embed(
@@ -180,12 +186,18 @@ pub fn help_command(brand: &str, prefix: &str, cmd: &CommandInfo) -> Card {
         })
         .components(vec![
             components::help_select(&category_options()),
-            components::help_back_row(&back_id, &back_label, "aur:help:home:0"),
+            components::help_back_row(&back_id, &back_label, "aur:help:home:0", icons),
         ])
 }
 
 /// Help search results.
-pub fn help_search(brand: &str, prefix: &str, query: &str, results: &[&CommandInfo]) -> Card {
+pub fn help_search(
+    brand: &str,
+    prefix: &str,
+    query: &str,
+    results: &[&CommandInfo],
+    icons: Icons,
+) -> Card {
     let suggestion = if results.is_empty() {
         catalog::suggest(query, 3)
     } else {
@@ -224,18 +236,20 @@ pub fn help_search(brand: &str, prefix: &str, query: &str, results: &[&CommandIn
             &cmd_id,
             &label,
             "aur:help:home:0",
+            icons,
         ));
     } else {
         rows.push(components::help_back_row(
             "aur:help:home:0",
-            "\u{1F3E0} All categories",
+            "All categories",
             "aur:help:home:0",
+            icons,
         ));
     }
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!("Search: {query}"),
+                format!("{} Search: {query}", icons.markdown("help", "\u{2753}")),
                 desc,
                 tokens::INFO,
                 "help",
@@ -246,7 +260,7 @@ pub fn help_search(brand: &str, prefix: &str, query: &str, results: &[&CommandIn
 }
 
 /// Quick help card: the essential commands.
-pub fn quick_help(brand: &str, prefix: &str) -> Card {
+pub fn quick_help(brand: &str, prefix: &str, icons: Icons) -> Card {
     let essential = [
         "create", "myvps", "vpsinfo", "ssh", "ports", "help", "status",
     ];
@@ -257,10 +271,18 @@ pub fn quick_help(brand: &str, prefix: &str) -> Card {
         .collect::<Vec<_>>()
         .join("\n");
     Card::new()
-        .embed(|_e| base_embed("Quick help", desc, tokens::INFO, "help", brand))
+        .embed(|_e| {
+            base_embed(
+                format!("{} Quick help", icons.markdown("quick", "\u{26A1}")),
+                desc,
+                tokens::INFO,
+                "help",
+                brand,
+            )
+        })
         .components(vec![
             components::help_select(&category_options()),
-            components::help_back_row("aur:help:home:0", "", "aur:help:home:0"),
+            components::help_back_row("aur:help:home:0", "", "aur:help:home:0", icons),
         ])
 }
 
@@ -274,7 +296,7 @@ mod tests {
 
     #[test]
     fn overview_renders_select_and_working_pager() {
-        let card = help_overview("Auralix VPS", "&", 0);
+        let card = help_overview("Auralix VPS", "&", 0, Icons::none());
         assert!(card.embed.is_some());
         assert_eq!(card.components.len(), 2);
         let json = components_json(&card);
@@ -293,9 +315,9 @@ mod tests {
 
     #[test]
     fn overview_paginates_categories() {
-        let p0 = help_overview("brand", "&", 0);
-        let p1 = help_overview("brand", "&", 1);
-        let p2 = help_overview("brand", "&", 99);
+        let p0 = help_overview("brand", "&", 0, Icons::none());
+        let p1 = help_overview("brand", "&", 1, Icons::none());
+        let p2 = help_overview("brand", "&", 99, Icons::none());
         let j0 = components_json(&p0);
         assert!(j0.contains("\"custom_id\":\"aur:help:home:1\""), "{j0}");
         assert!(!j0.contains("\"custom_id\":\"aur:help:home:2\""), "{j0}");
@@ -309,7 +331,7 @@ mod tests {
 
     #[test]
     fn category_card_has_commands_select_and_navigation() {
-        let cat = help_category("brand", "&", "VPS lifecycle", 0);
+        let cat = help_category("brand", "&", "VPS lifecycle", 0, Icons::none());
         assert!(cat.embed.is_some());
         assert_eq!(cat.components.len(), 3);
         let json = components_json(&cat);
@@ -322,7 +344,7 @@ mod tests {
         );
         assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
         // Page 1 exists for the large vps category and points back to page 0.
-        let page1 = help_category("brand", "&", "vps", 1);
+        let page1 = help_category("brand", "&", "vps", 1, Icons::none());
         let j1 = components_json(&page1);
         assert!(j1.contains("\"custom_id\":\"aur:help:cat:vps:0\""), "{j1}");
     }
@@ -330,7 +352,7 @@ mod tests {
     #[test]
     fn command_card_has_back_links() {
         let cmd = catalog::find("deploy").expect("deploy");
-        let c = help_command("brand", "&", cmd);
+        let c = help_command("brand", "&", cmd, Icons::none());
         assert!(c.embed.is_some());
         let json = components_json(&c);
         assert!(
@@ -343,7 +365,7 @@ mod tests {
 
     #[test]
     fn search_card_is_interactive() {
-        let empty = help_search("brand", "&", "zzz", &[]);
+        let empty = help_search("brand", "&", "zzz", &[], Icons::none());
         assert!(empty.embed.is_some());
         let empty_json = components_json(&empty);
         assert!(
@@ -351,13 +373,13 @@ mod tests {
             "{empty_json}"
         );
         let hits = catalog::by_category("vps");
-        let card = help_search("brand", "&", "web", &hits);
+        let card = help_search("brand", "&", "web", &hits, Icons::none());
         assert!(card.embed.is_some());
         let json = components_json(&card);
         assert!(json.contains("aur:help:command"), "{json}");
         assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
         // A close typo offers a button opening the suggested command.
-        let typo = help_search("brand", "&", "hlep", &[]);
+        let typo = help_search("brand", "&", "hlep", &[], Icons::none());
         let typo_json = components_json(&typo);
         assert!(
             typo_json.contains("\"custom_id\":\"aur:help:cmd:help\""),
@@ -367,7 +389,7 @@ mod tests {
 
     #[test]
     fn quick_help_opens_real_overview() {
-        let card = quick_help("brand", "&");
+        let card = quick_help("brand", "&", Icons::none());
         let json = components_json(&card);
         assert!(json.contains("\"custom_id\":\"aur:help:home:0\""), "{json}");
         assert!(!json.contains("aur:help:cat:general"), "{json}");
@@ -403,7 +425,7 @@ mod tests {
     fn no_help_card_repeats_a_custom_id() {
         for page in 0..components::page_count(catalog::CATEGORIES.len(), CATEGORIES_PER_PAGE) {
             assert_unique_ids(
-                &help_overview("brand", "&", page),
+                &help_overview("brand", "&", page, Icons::none()),
                 &format!("overview {page}"),
             );
         }
@@ -411,22 +433,31 @@ mod tests {
             let pages = components::page_count(catalog::by_category(key).len(), COMMANDS_PER_PAGE);
             for page in 0..pages {
                 assert_unique_ids(
-                    &help_category("brand", "&", key, page),
+                    &help_category("brand", "&", key, page, Icons::none()),
                     &format!("category {key} page {page}"),
                 );
             }
         }
         for cmd in catalog::COMMANDS {
             assert_unique_ids(
-                &help_command("brand", "&", cmd),
+                &help_command("brand", "&", cmd, Icons::none()),
                 &format!("command {}", cmd.name),
             );
         }
         let hits = catalog::by_category("vps");
-        assert_unique_ids(&help_search("brand", "&", "web", &hits), "search hits");
-        assert_unique_ids(&help_search("brand", "&", "zzz", &[]), "search empty");
-        assert_unique_ids(&help_search("brand", "&", "hlep", &[]), "search typo");
-        assert_unique_ids(&quick_help("brand", "&"), "quick help");
+        assert_unique_ids(
+            &help_search("brand", "&", "web", &hits, Icons::none()),
+            "search hits",
+        );
+        assert_unique_ids(
+            &help_search("brand", "&", "zzz", &[], Icons::none()),
+            "search empty",
+        );
+        assert_unique_ids(
+            &help_search("brand", "&", "hlep", &[], Icons::none()),
+            "search typo",
+        );
+        assert_unique_ids(&quick_help("brand", "&", Icons::none()), "quick help");
     }
 
     #[test]

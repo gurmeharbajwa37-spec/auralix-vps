@@ -130,6 +130,7 @@ pub fn confirm(
     description: &str,
     confirm_id: &str,
     cancel_id: &str,
+    icons: super::Icons,
 ) -> Card {
     Card::new()
         .embed(|_e| {
@@ -142,14 +143,14 @@ pub fn confirm(
             )
         })
         .components(vec![serenity::CreateActionRow::Buttons(vec![
-            serenity::CreateButton::new(confirm_id)
-                .label("\u{2705} Confirm")
+            icons
+                .button(confirm_id, "confirm", "\u{2705}", "Confirm")
                 .style(serenity::ButtonStyle::Danger),
-            serenity::CreateButton::new(cancel_id)
-                .label("\u{2716}\u{FE0F} Cancel")
+            icons
+                .button(cancel_id, "cancel", "\u{2716}\u{FE0F}", "Cancel")
                 .style(serenity::ButtonStyle::Secondary),
-            serenity::CreateButton::new("aur:help:home:0")
-                .label("\u{2753} Help")
+            icons
+                .button("aur:help:home:0", "help", "\u{2753}", "Help")
                 .style(serenity::ButtonStyle::Secondary),
         ])])
 }
@@ -323,7 +324,12 @@ pub fn list_page(
                 )),
             )
         })
-        .components(vec![components::pagination_row(view, page, total_pages)])
+        .components(vec![components::pagination_row(
+            view,
+            page,
+            total_pages,
+            super::Icons::none(),
+        )])
 }
 
 #[cfg(test)]
@@ -404,6 +410,7 @@ mod tests {
             "This destroys it.",
             "aur:confirm:delete-vps:web-1",
             "aur:cancel:vps-1",
+            super::super::Icons::none(),
         );
         let value = serde_json::to_value(&card.components).expect("json");
         let rows = value.as_array().expect("rows");

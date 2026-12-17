@@ -88,7 +88,10 @@ pub async fn deliver_secret(ctx: Context<'_>, title: &str, body: &str) -> Result
                         &data.config.brand,
                     )
                 })
-                .components(vec![ui::components::retry_dm_row(&token)]);
+                .components(vec![ui::components::retry_dm_row(
+                    &token,
+                    ui::Icons::for_guild(ctx.guild_id()),
+                )]);
             send_card(ctx, card).await?;
             Ok(false)
         }

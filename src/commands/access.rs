@@ -879,7 +879,10 @@ pub async fn share_terminal(
                                             brand,
                                         )
                                     })
-                                    .components(vec![ui::components::retry_dm_row(&token)]);
+                                    .components(vec![ui::components::retry_dm_row(
+                                        &token,
+                                        ui::Icons::for_guild(ctx.guild_id()),
+                                    )]);
                                 handle.edit(ctx, card.into_reply()).await?;
                             }
                             Err(e) => {

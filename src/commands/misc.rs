@@ -24,12 +24,13 @@ pub async fn help(
     }
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
+    let icons = ui::Icons::for_guild(ctx.guild_id());
     let card = match query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(q) => {
             if let Some(cmd) = catalog::find(q) {
-                ui::help::help_command(&data.config.brand, &prefix, cmd)
+                ui::help::help_command(&data.config.brand, &prefix, cmd, icons)
             } else if let Some(key) = catalog::category_key(q) {
-                ui::help::help_category(&data.config.brand, &prefix, key, 0)
+                ui::help::help_category(&data.config.brand, &prefix, key, 0, icons)
             } else {
                 let results: Vec<&catalog::CommandInfo> = catalog::COMMANDS
                     .iter()
@@ -41,10 +42,10 @@ pub async fn help(
                     })
                     .take(12)
                     .collect();
-                ui::help::help_search(&data.config.brand, &prefix, q, &results)
+                ui::help::help_search(&data.config.brand, &prefix, q, &results, icons)
             }
         }
-        None => ui::help::help_overview(&data.config.brand, &prefix, 0),
+        None => ui::help::help_overview(&data.config.brand, &prefix, 0, icons),
     };
     super::send_card(ctx, card).await?;
     Ok(())
@@ -58,7 +59,12 @@ pub async fn quickhelp(ctx: Context<'_>) -> Result<(), Error> {
     }
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
-    super::send_card(ctx, ui::help::quick_help(&data.config.brand, &prefix)).await?;
+    let icons = ui::Icons::for_guild(ctx.guild_id());
+    super::send_card(
+        ctx,
+        ui::help::quick_help(&data.config.brand, &prefix, icons),
+    )
+    .await?;
     Ok(())
 }
 
@@ -73,8 +79,9 @@ pub async fn commands(
     }
     let data = ctx.data();
     let prefix = super::prefix_for(data, ctx.guild_id().map(|g| g.get())).await;
+    let icons = ui::Icons::for_guild(ctx.guild_id());
     let card = match category.as_deref().and_then(catalog::category_key) {
-        Some(cat) => ui::help::help_category(&data.config.brand, &prefix, cat, 0),
+        Some(cat) => ui::help::help_category(&data.config.brand, &prefix, cat, 0, icons),
         None => {
             let desc = catalog::CATEGORIES
                 .iter()

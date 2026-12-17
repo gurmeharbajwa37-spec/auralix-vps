@@ -413,6 +413,7 @@ fn virt_card(data: &Data, flow: &CreateFlow, token: &str, kind: RuntimeKind) -> 
     .components(vec![ui::components::create_virt_row(
         token,
         kvm_available(kind),
+        ui::Icons::for_guild_id(flow.guild_id),
     )])
 }
 
@@ -627,7 +628,10 @@ async fn run_deploy(
                         &brand,
                     )
                 })
-                .components(vec![ui::components::retry_dm_row(&retry_token)]);
+                .components(vec![ui::components::retry_dm_row(
+                    &retry_token,
+                    ui::Icons::for_guild_id(flow.guild_id),
+                )]);
             let mut message = serenity::CreateMessage::new();
             if let Some(content) = &card.content {
                 message = message.content(content.clone());

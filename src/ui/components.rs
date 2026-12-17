@@ -27,10 +27,15 @@ pub fn page_count(total: usize, per_page: usize) -> usize {
 /// Build prev/next pagination row with a disabled page indicator between the
 /// arrows so every button row in the bot has exactly [`COMFY_BUTTONS`] slots
 /// and therefore the same rendered width.
-pub fn pagination_row(view: &str, page: usize, total_pages: usize) -> serenity::CreateActionRow {
+pub fn pagination_row(
+    view: &str,
+    page: usize,
+    total_pages: usize,
+    icons: Icons,
+) -> serenity::CreateActionRow {
     let total_pages = total_pages.max(1);
-    let prev = serenity::CreateButton::new(format!("aur:pg:{view}:prev"))
-        .label("\u{25C0} Prev")
+    let prev = icons
+        .button(format!("aur:pg:{view}:prev"), "back", "\u{25C0}", "Prev")
         .style(serenity::ButtonStyle::Secondary)
         .disabled(page == 0);
     let indicator = serenity::CreateButton::new(format!("aur:pg:{view}:page"))
@@ -41,8 +46,8 @@ pub fn pagination_row(view: &str, page: usize, total_pages: usize) -> serenity::
         ))
         .style(serenity::ButtonStyle::Secondary)
         .disabled(true);
-    let next = serenity::CreateButton::new(format!("aur:pg:{view}:next"))
-        .label("Next \u{25B6}")
+    let next = icons
+        .button(format!("aur:pg:{view}:next"), "next", "\u{25B6}", "Next")
         .style(serenity::ButtonStyle::Secondary)
         .disabled(page + 1 >= total_pages);
     serenity::CreateActionRow::Buttons(vec![prev, indicator, next])
@@ -123,13 +128,23 @@ pub fn dashboard_row(icons: Icons) -> serenity::CreateActionRow {
 }
 
 /// Retry-DM row shown when secret delivery fails.
-pub fn retry_dm_row(job_token: &str) -> serenity::CreateActionRow {
+pub fn retry_dm_row(job_token: &str, icons: Icons) -> serenity::CreateActionRow {
     serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:dm:retry:{job_token}"))
-            .label("\u{2709}\u{FE0F} Retry DM")
+        icons
+            .button(
+                format!("aur:dm:retry:{job_token}"),
+                "mail",
+                "\u{2709}\u{FE0F}",
+                "Retry DM",
+            )
             .style(serenity::ButtonStyle::Primary),
-        serenity::CreateButton::new(format!("aur:dm:dismiss:{job_token}"))
-            .label("\u{2716}\u{FE0F} Dismiss")
+        icons
+            .button(
+                format!("aur:dm:dismiss:{job_token}"),
+                "cancel",
+                "\u{2716}\u{FE0F}",
+                "Dismiss",
+            )
             .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new("aur:help:home:0")
             .label("\u{2753} Help")
@@ -178,19 +193,33 @@ pub fn node_select(token: &str, nodes: &[(String, String)]) -> serenity::CreateA
 
 /// Step 2 of the guided create flow: container or KVM virtual machine, plus
 /// cancel in the same three-button row.
-pub fn create_virt_row(token: &str, kvm_available: bool) -> serenity::CreateActionRow {
-    let mut kvm = serenity::CreateButton::new(format!("aur:create:virt:{token}:v"))
-        .label("\u{1F5A5}\u{FE0F} KVM VM")
+pub fn create_virt_row(
+    token: &str,
+    kvm_available: bool,
+    icons: Icons,
+) -> serenity::CreateActionRow {
+    let mut kvm = icons
+        .button(
+            format!("aur:create:virt:{token}:v"),
+            "vm",
+            "\u{1F5A5}\u{FE0F}",
+            "KVM VM",
+        )
         .style(serenity::ButtonStyle::Primary);
     if !kvm_available {
         kvm = kvm.disabled(true);
     }
     serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(format!("aur:create:virt:{token}:c"))
-            .label("\u{1F4E6} Container")
+        icons
+            .button(
+                format!("aur:create:virt:{token}:c"),
+                "container",
+                "\u{1F4E6}",
+                "Container",
+            )
             .style(serenity::ButtonStyle::Success),
         kvm,
-        create_cancel_button(token),
+        create_cancel_button(token, icons),
     ])
 }
 
@@ -213,9 +242,14 @@ pub fn create_os_select(token: &str, images: &[(String, String)]) -> serenity::C
     )
 }
 
-fn create_cancel_button(token: &str) -> serenity::CreateButton {
-    serenity::CreateButton::new(format!("aur:create:cancel:{token}"))
-        .label("\u{2716}\u{FE0F} Cancel")
+fn create_cancel_button(token: &str, icons: Icons) -> serenity::CreateButton {
+    icons
+        .button(
+            format!("aur:create:cancel:{token}"),
+            "cancel",
+            "\u{2716}\u{FE0F}",
+            "Cancel",
+        )
         .style(serenity::ButtonStyle::Secondary)
 }
 
@@ -240,7 +274,7 @@ pub fn create_nav_row(token: &str, can_go_back: bool, icons: Icons) -> serenity:
     let help = serenity::CreateButton::new("aur:help:cmd:create")
         .label("\u{2753} Help")
         .style(serenity::ButtonStyle::Secondary);
-    serenity::CreateActionRow::Buttons(vec![back, help, create_cancel_button(token)])
+    serenity::CreateActionRow::Buttons(vec![back, help, create_cancel_button(token, Icons::none())])
 }
 
 /// Action rows for the `&manage` panel. Every row has exactly three buttons so
@@ -580,41 +614,42 @@ pub fn help_nav_row(
     home_disabled: bool,
     next_id: &str,
     next_disabled: bool,
+    icons: Icons,
 ) -> serenity::CreateActionRow {
     let slots = [
         (
             prev_id,
             prev_disabled,
-            "\u{25C0} Prev",
-            serenity::ButtonStyle::Secondary,
+            icons
+                .button(prev_id, "back", "\u{25C0}", "Prev")
+                .style(serenity::ButtonStyle::Secondary),
         ),
         (
             home_id,
             home_disabled,
-            "\u{1F3E0} Help home",
-            serenity::ButtonStyle::Primary,
+            icons
+                .button(home_id, "home", "\u{1F3E0}", "Help home")
+                .style(serenity::ButtonStyle::Primary),
         ),
         (
             next_id,
             next_disabled,
-            "Next \u{25B6}",
-            serenity::ButtonStyle::Secondary,
+            icons
+                .button(next_id, "next", "\u{25B6}", "Next")
+                .style(serenity::ButtonStyle::Secondary),
         ),
     ];
     let mut seen = std::collections::HashSet::new();
     let buttons = slots
         .into_iter()
         .enumerate()
-        .map(|(idx, (id, disabled, label, style))| {
+        .map(|(idx, (id, disabled, button))| {
             let unique = if seen.insert(id) {
                 id.to_string()
             } else {
                 format!("aur:help:nav:{idx}")
             };
-            serenity::CreateButton::new(unique)
-                .label(label)
-                .style(style)
-                .disabled(disabled)
+            button.custom_id(unique).disabled(disabled)
         })
         .collect();
     serenity::CreateActionRow::Buttons(buttons)
@@ -623,23 +658,33 @@ pub fn help_nav_row(
 /// Back / Quick help / All categories row shown on command and search cards.
 /// When `back_id` equals `home_id` the back slot is rendered disabled so the
 /// row still keeps three equal-width slots.
-pub fn help_back_row(back_id: &str, back_label: &str, home_id: &str) -> serenity::CreateActionRow {
+pub fn help_back_row(
+    back_id: &str,
+    back_label: &str,
+    home_id: &str,
+    icons: Icons,
+) -> serenity::CreateActionRow {
     let is_home = back_id == home_id;
     let back = if is_home {
-        serenity::CreateButton::new("aur:help:disabled")
-            .label("\u{25C0} Back")
+        icons
+            .button("aur:help:disabled", "back", "\u{25C0}", "Back")
             .style(serenity::ButtonStyle::Secondary)
             .disabled(true)
     } else {
-        serenity::CreateButton::new(back_id)
-            .label(truncate_option(back_label, 80))
+        icons
+            .button(
+                back_id,
+                "back",
+                "\u{21A9}\u{FE0F}",
+                &truncate_option(back_label, 80),
+            )
             .style(serenity::ButtonStyle::Primary)
     };
-    let quick = serenity::CreateButton::new("aur:help:quick")
-        .label("\u{26A1} Quick help")
+    let quick = icons
+        .button("aur:help:quick", "quick", "\u{26A1}", "Quick help")
         .style(serenity::ButtonStyle::Secondary);
-    let home = serenity::CreateButton::new(home_id)
-        .label("\u{1F3E0} All categories")
+    let home = icons
+        .button(home_id, "home", "\u{1F3E0}", "All categories")
         .style(serenity::ButtonStyle::Secondary);
     serenity::CreateActionRow::Buttons(vec![back, quick, home])
 }
@@ -663,7 +708,7 @@ mod tests {
         let nodes = vec![("local".to_string(), "incus".to_string())];
         let rows = vec![
             node_select(token, &nodes),
-            create_virt_row(token, false),
+            create_virt_row(token, false, Icons::none()),
             create_os_select(token, &[("debian-12".to_string(), "Debian 12".to_string())]),
             create_nav_row(token, false, Icons::none()),
             create_nav_row(token, true, Icons::none()),
@@ -807,10 +852,10 @@ mod tests {
     #[test]
     fn every_button_row_uses_the_same_three_slot_grid() {
         let mut rows = vec![
-            pagination_row("myvps", 0, 3),
+            pagination_row("myvps", 0, 3, Icons::none()),
             dashboard_row(Icons::none()),
-            retry_dm_row("tok"),
-            create_virt_row("tok", true),
+            retry_dm_row("tok", Icons::none()),
+            create_virt_row("tok", true, Icons::none()),
             create_nav_row("tok", false, Icons::none()),
             create_nav_row("tok", true, Icons::none()),
             manage_action_tools_row("vps-abc", Icons::none()),
@@ -822,9 +867,15 @@ mod tests {
                 false,
                 "aur:help:home:1",
                 true,
+                Icons::none(),
             ),
-            help_back_row("aur:help:cat:vps:0", "Back to VPS", "aur:help:home:0"),
-            help_back_row("aur:help:home:0", "", "aur:help:home:0"),
+            help_back_row(
+                "aur:help:cat:vps:0",
+                "Back to VPS",
+                "aur:help:home:0",
+                Icons::none(),
+            ),
+            help_back_row("aur:help:home:0", "", "aur:help:home:0", Icons::none()),
         ];
         rows.extend(vps_action_rows("vps-abc", Icons::none()));
         rows.extend(manage_action_rows("vps-abc", false, Icons::none()));
@@ -837,14 +888,17 @@ mod tests {
         // Uniqueness is per card: check each builder's rows on its own.
         assert_unique_custom_ids(std::slice::from_ref(&rows[0]));
         for card_rows in [
-            vec![pagination_row("myvps", 0, 3)],
-            vec![dashboard_row(Icons::none()), retry_dm_row("tok")],
+            vec![pagination_row("myvps", 0, 3, Icons::none())],
+            vec![
+                dashboard_row(Icons::none()),
+                retry_dm_row("tok", Icons::none()),
+            ],
             vps_action_rows("vps-abc", Icons::none()),
             manage_action_rows("vps-abc", false, Icons::none()),
             manage_action_rows("vps-abc", true, Icons::none()),
             vec![
                 manage_action_tools_row("vps-abc", Icons::none()),
-                retry_dm_row("tok"),
+                retry_dm_row("tok", Icons::none()),
             ],
             vec![
                 manage_os_select("vps-abc", &[]),

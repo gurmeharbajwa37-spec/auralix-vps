@@ -353,6 +353,7 @@ pub async fn delete_vps(
             "This destroys the instance and all data permanently.",
             &confirm_id,
             &cancel_id,
+            ui::Icons::for_guild(ctx.guild_id()),
         ),
     )
     .await?;
@@ -681,6 +682,7 @@ pub async fn migrate_vps(
             "The VPS will be exported, moved and restarted. Downtime expected.",
             &confirm_id,
             &cancel_id,
+            ui::Icons::for_guild(ctx.guild_id()),
         ),
     )
     .await?;

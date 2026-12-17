@@ -538,6 +538,7 @@ pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(
                 "This stops every running instance fleet-wide. Run `&stop-vps-all confirm` to proceed.",
                 "aur:confirm:stop-vps-all:all",
                 "aur:cancel:stop-all",
+                ui::Icons::for_guild(ctx.guild_id()),
             ),
         )
         .await?;
@@ -630,6 +631,7 @@ pub async fn purge_inactive(ctx: Context<'_>, confirm: Option<String>) -> Result
                 ),
                 "aur:confirm:purge-inactive:all",
                 "aur:cancel:purge",
+                ui::Icons::for_guild(ctx.guild_id()),
             ),
         )
         .await?;

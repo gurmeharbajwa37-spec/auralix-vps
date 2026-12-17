@@ -25,6 +25,14 @@ pub fn author_icon() -> Option<&'static str> {
     BRANDING.get().and_then(|b| b.author_icon_url.as_deref())
 }
 
+/// The animated Auralix brand logo (the same asset as the card author icon).
+///
+/// Used as a premium thumbnail on headline cards such as the `&manage` panel,
+/// in place of a per-status badge.
+pub fn brand_logo() -> Option<&'static str> {
+    author_icon()
+}
+
 /// Lifecycle statuses that have a dedicated animated icon.
 const STATUS_ICONS: &[&str] = &["running", "stopped", "suspended", "creating", "failed"];
 

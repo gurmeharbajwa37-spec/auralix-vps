@@ -400,7 +400,10 @@ fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool, icons: ui::Ico
                 format!("**{}**  •  {}\n`{}`", v.node, v.runtime, v.id),
                 true,
             );
-            if let Some(url) = ui::branding::status_icon(&v.status) {
+            // The &manage panel leads with the animated Auralix brand logo
+            // instead of a per-status badge; status is still conveyed by the
+            // title icon, embed colour and the Status field.
+            if let Some(url) = ui::branding::brand_logo() {
                 embed = embed.thumbnail(url);
             }
             embed

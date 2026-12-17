@@ -117,20 +117,11 @@ pub async fn manage(
     // No VPS name: list the target owner's instances and let them pick one.
     let list = repo::list_by_owner(data.db.pool(), target_owner).await?;
     if list.is_empty() {
-        let (title, desc) = if target_owner == author {
-            (
-                "No VPS yet",
-                format!(
-                    "You have no VPS to manage. Create one with `{prefix}create <ram_gb> <cpu> <disk_gb>`."
-                ),
-            )
-        } else {
-            (
-                "No VPS found",
-                format!("<@{target_owner}> has no VPS to manage."),
-            )
-        };
-        send_card(ctx, ui::info("manage", brand, title, &desc)).await?;
+        send_card(
+            ctx,
+            no_vps_card(data, target_owner == author, target_owner, &prefix, icons),
+        )
+        .await?;
         return Ok(());
     }
     if list.len() == 1 {
@@ -225,6 +216,55 @@ pub fn can_manage(actor: &Actor, owner_id: u64) -> bool {
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+/// Premium card shown when the target user owns no VPS yet. Leads with the
+/// animated brand logo (via `base_embed`) and invites the user to deploy their
+/// first instance.
+fn no_vps_card(
+    data: &Data,
+    is_self: bool,
+    target_owner: u64,
+    prefix: &str,
+    _icons: ui::Icons,
+) -> ui::Card {
+    let brand = &data.config.brand;
+    let (title, desc) = if is_self {
+        (
+            format!(
+                "{}You don't own any VPS yet",
+                ui::emoji::icon_spaced("manage")
+            ),
+            "It looks like you haven't deployed a server with **Auralix** yet.\n\n\
+             Your own private VPS gives you root access, a dedicated IP-free \
+             tunnel for Termius, snapshots, backups and 24/7 uptime — all from \
+             this Discord server.\n\n\
+             Ready to spin one up?\n"
+                .to_string(),
+        )
+    } else {
+        (
+            format!("{}No VPS found", ui::emoji::icon_spaced("manage")),
+            format!("<@{target_owner}> doesn't own any VPS instances yet."),
+        )
+    };
+    let mut embed = ui::card::base_embed(title, desc, ui::tokens::ACCENT, "manage", brand);
+    if is_self {
+        embed = embed
+            .field(
+                "Deploy your first VPS",
+                format!(
+                    "Run `{prefix}create <ram_gb> <cpu> <disk_gb>` and I'll guide you through it."
+                ),
+                false,
+            )
+            .field(
+                "Need help?",
+                format!("Run `{prefix}help create` or `{prefix}quickhelp` for a walkthrough."),
+                false,
+            );
+    }
+    ui::Card::new().embed(|_| embed)
 }
 
 fn clip(text: &str, max_chars: usize) -> String {

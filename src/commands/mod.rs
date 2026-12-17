@@ -363,6 +363,8 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         vps_admin::setexpire(),
         vps_admin::removeexpire(),
         vps_admin::extendexpire(),
+        vps_admin::days_add(),
+        vps_admin::resource_add(),
         vps_admin::suspend_vps(),
         vps_admin::unsuspend_vps(),
         vps_admin::suspension_logs(),

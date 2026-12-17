@@ -602,19 +602,52 @@ async fn run_deploy(
     drop(tx);
     let _ = editor.await;
 
-    let body = format!(
-        "**{}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{}`\nOS: {} ({})\nResources: {} GB RAM / {} vCPU / {} GB disk\nNode: {}\nJob id: {}",
-        row.name,
-        row.ip.as_deref().unwrap_or("<pending-ip>"),
-        password,
-        image.label,
-        image.image,
-        flow.memory_mb / 1024,
-        flow.cpu,
-        flow.disk_gb,
-        row.node,
-        job_id
-    );
+    // A VPS an admin/owner deployed on behalf of another user has no reachable
+    // public IP to hand out, so open a Pinggy tunnel and send Termius-ready
+    // login details instead of an address. Self-deployed VPS keep the plain
+    // address delivery.
+    let admin_created = flow.owner_id != flow.author_id;
+    let body = if admin_created && data.config.tunnels_enabled() {
+        match crate::commands::access::open_tunnel(&data, &row, 22).await {
+            Ok((endpoint, _pw)) => crate::commands::dm::tunnel_dm_body(
+                &row.name,
+                &endpoint.to_string(),
+                &endpoint.provider,
+                22,
+                Some(&password),
+            ),
+            Err(e) => format!(
+                "**{}** is ready, but the public tunnel could not be opened automatically ({e}).\n\n\
+                 SSH user: `root`\nPassword: `{password}`\n\n\
+                 Run `&ssh {}` — or the **Tunnel** button in `&manage {}` — to get your Termius address.",
+                row.name, row.name, row.name
+            ),
+        }
+    } else if admin_created {
+        // Public tunnels are disabled in config: hand out the host-internal
+        // address as a last resort so the instance is still reachable.
+        format!(
+            "**{}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{}`\n\n\
+             Public tunnels are disabled in config, so this is the host-internal address. Enable a tunnel mode to get a Termius-ready public address.",
+            row.name,
+            row.ip.as_deref().unwrap_or("<pending-ip>"),
+            password,
+        )
+    } else {
+        format!(
+            "**{}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{}`\nOS: {} ({})\nResources: {} GB RAM / {} vCPU / {} GB disk\nNode: {}\nJob id: {}",
+            row.name,
+            row.ip.as_deref().unwrap_or("<pending-ip>"),
+            password,
+            image.label,
+            image.image,
+            flow.memory_mb / 1024,
+            flow.cpu,
+            flow.disk_gb,
+            row.node,
+            job_id
+        )
+    };
 
     match deliver_secret(&http, &data, flow.owner_id, "Your new VPS", &body).await {
         Ok(None) => {}

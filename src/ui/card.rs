@@ -103,6 +103,11 @@ impl Card {
 }
 
 /// Convenience: base embed with brand footer and timestamp.
+///
+/// Every card is branded: the configured brand logo is attached as a thumbnail
+/// (when one is set) so it appears across almost every output. Cards that want
+/// a status-specific thumbnail (VPS cards, panels) may call `.thumbnail(..)`
+/// afterwards to override it.
 pub fn base_embed(
     title: impl Into<String>,
     description: impl Into<String>,
@@ -116,7 +121,11 @@ pub fn base_embed(
         .color(color)
         .footer(tokens::footer(section, brand))
         .timestamp(serenity::Timestamp::now());
-    apply_author_icon(embed, brand, super::branding::author_icon())
+    let embed = apply_author_icon(embed, brand, super::branding::author_icon());
+    match super::branding::brand_logo() {
+        Some(url) => embed.thumbnail(url),
+        None => embed,
+    }
 }
 
 /// Attach the configured brand author icon (small image beside the title) when

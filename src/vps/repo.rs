@@ -4,7 +4,7 @@ use chrono::Utc;
 use sqlx::SqlitePool;
 
 use crate::errors::Result;
-use crate::vps::models::{new_vps_id, Vps};
+use crate::vps::models::Vps;
 
 /// Insert a new VPS row in `creating` state.
 pub async fn insert(pool: &SqlitePool, v: &Vps) -> Result<()> {
@@ -262,7 +262,10 @@ pub fn draft(
 ) -> Vps {
     let now = Utc::now().timestamp();
     Vps {
-        id: new_vps_id(),
+        // The id and the name are a single piece: every VPS is addressed by
+        // its human-readable name (e.g. `daman-jot-vps-1`), so the id simply
+        // mirrors it. Names are UNIQUE, keeping the id unique as well.
+        id: name.clone(),
         name,
         owner_id,
         node: node.to_string(),

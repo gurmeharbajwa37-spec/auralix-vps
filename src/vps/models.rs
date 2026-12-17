@@ -7,9 +7,10 @@ use crate::vps::health;
 /// A managed VPS record (DB row + live metrics overlay).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Vps {
-    /// Short id (`vps-xxxxxxxx`).
+    /// Identifier. Mirrors [`Self::name`] so the name and id are one single
+    /// piece (e.g. `daman-jot-vps-1`); names are unique, so ids are too.
     pub id: String,
-    /// Instance name in the runtime.
+    /// Instance name in the runtime (also the canonical id).
     pub name: String,
     /// Owner Discord user id.
     pub owner_id: u64,

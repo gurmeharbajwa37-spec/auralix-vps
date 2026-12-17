@@ -246,6 +246,167 @@ pub async fn extendexpire(
     renew_vps_inner(ctx, name, days, "extendexpire").await
 }
 
+/// Admin: add days to a VPS expiry (friendlier alias of the renew family).
+#[poise::command(prefix_command, rename = "days-add", aliases("add-days"))]
+pub async fn days_add(
+    ctx: Context<'_>,
+    name: Option<String>,
+    days: Option<i64>,
+) -> Result<(), Error> {
+    renew_vps_inner(ctx, name, days, "days-add").await
+}
+
+/// Admin: add CPU / RAM / disk to another user's VPS.
+///
+/// The given amounts are **added** to the current allocation (RAM is given in
+/// GB, like `&create`), then the instance is resized in place. Totals that
+/// exceed the configured maxima are rejected by [`vps::resize`].
+#[poise::command(prefix_command, rename = "resource-add", aliases("add-resources"))]
+pub async fn resource_add(
+    ctx: Context<'_>,
+    name: Option<String>,
+    cpu: Option<u32>,
+    ram_gb: Option<u32>,
+    disk_gb: Option<u32>,
+) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let brand = &data.config.brand;
+    let (Some(name), Some(cpu), Some(ram_gb), Some(disk_gb)) = (name, cpu, ram_gb, disk_gb) else {
+        send_card(ctx, usage_card(ctx, "resource-add").await).await?;
+        return Ok(());
+    };
+    if cpu == 0 && ram_gb == 0 && disk_gb == 0 {
+        send_card(
+            ctx,
+            ui::error(
+                "vps",
+                brand,
+                "add at least one of cpu, ram or disk",
+                "Try `&resource-add <name> <cpu> <ram_gb> <disk_gb>`.",
+                "AUR-E-VAL",
+            ),
+        )
+        .await?;
+        return Ok(());
+    }
+    let Some(ram_mb) = ram_gb.checked_mul(1024) else {
+        send_card(
+            ctx,
+            ui::error(
+                "vps",
+                brand,
+                "That RAM value is too large.",
+                "Try a smaller value.",
+                "AUR-E-VAL",
+            ),
+        )
+        .await?;
+        return Ok(());
+    };
+    match repo::get(data.db.pool(), &name).await? {
+        Some(row) => {
+            let new_cpu = row.cpu.saturating_add(cpu);
+            let new_mem = row.memory_mb.saturating_add(ram_mb);
+            let new_disk = row.disk_gb.saturating_add(disk_gb);
+            let handle = send_card(
+                ctx,
+                ui::busy(
+                    "vps",
+                    brand,
+                    &format!("{}Adding resources…", ui::emoji::icon_spaced("resources")),
+                    &format!(
+                        "Growing **{}** by {cpu} vCPU / {ram_gb} GB RAM / {disk_gb} GB disk.",
+                        row.name
+                    ),
+                    "about 5\u{2013}20 seconds",
+                ),
+            )
+            .await?;
+            let result = vps::resize(
+                &data.config,
+                &data.db,
+                &data.runtimes,
+                &row,
+                new_cpu,
+                new_mem,
+                new_disk,
+            )
+            .await;
+            match result {
+                Ok(updated) => {
+                    crate::security::audit::record(
+                        &data.db,
+                        ctx.author().id.get(),
+                        ctx.guild_id().map(|g| g.get()),
+                        "resource-add",
+                        &updated.name,
+                        "ok",
+                        &format!(
+                            "+{cpu}c +{ram_gb}G +{disk_gb}G -> {}c/{}M/{}G",
+                            updated.cpu, updated.memory_mb, updated.disk_gb
+                        ),
+                    )
+                    .await;
+                    handle
+                        .edit(
+                            ctx,
+                            ui::success(
+                                "vps",
+                                brand,
+                                "Resources added",
+                                &format!(
+                                    "**{}** now has {} vCPU • {} MiB RAM • {} GiB disk.\n\
+                                     (was {} vCPU • {} MiB • {} GiB)",
+                                    updated.name,
+                                    updated.cpu,
+                                    updated.memory_mb,
+                                    updated.disk_gb,
+                                    row.cpu,
+                                    row.memory_mb,
+                                    row.disk_gb
+                                ),
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
+                }
+                Err(e) => {
+                    handle
+                        .edit(
+                            ctx,
+                            ui::error(
+                                "vps",
+                                brand,
+                                &e.to_string(),
+                                "The new totals may exceed the host limits; check `&permissions`.",
+                                "AUR-E-RES",
+                            )
+                            .into_reply(),
+                        )
+                        .await?;
+                }
+            }
+        }
+        None => {
+            send_card(
+                ctx,
+                ui::error(
+                    "vps",
+                    brand,
+                    &format!("no VPS named '{name}'"),
+                    "Use `&list-all`.",
+                    "AUR-E-404",
+                ),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn renew_vps_inner(
     ctx: Context<'_>,
     name: Option<String>,

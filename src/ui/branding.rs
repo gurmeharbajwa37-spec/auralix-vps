@@ -25,6 +25,23 @@ pub fn author_icon() -> Option<&'static str> {
     BRANDING.get().and_then(|b| b.author_icon_url.as_deref())
 }
 
+/// Lifecycle statuses that have a dedicated animated icon.
+const STATUS_ICONS: &[&str] = &["running", "stopped", "suspended", "creating", "failed"];
+
+/// Animated status icon for a lifecycle status.
+///
+/// The status GIFs are hosted in the same asset directory as the brand icon,
+/// so the URL is derived from the brand icon's directory. Returns `None` for
+/// unknown statuses or when no icon URL is configured.
+pub fn status_icon(status: &str) -> Option<String> {
+    if !STATUS_ICONS.contains(&status) {
+        return None;
+    }
+    let base = author_icon()?;
+    let (dir, _) = base.rsplit_once('/')?;
+    Some(format!("{dir}/{status}.gif"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

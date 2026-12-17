@@ -167,7 +167,7 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
     let disk_pct = v.disk_load_pct();
     Card::new()
         .embed(|_e| {
-            base_embed(
+            let mut embed = base_embed(
                 format!("{icon} {}", v.name),
                 format!(
                     "Status: **{}**\u{2003}{}\u{2003}Expiry: **{expiry}**",
@@ -176,31 +176,36 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64) -> Card {
                 color,
                 "vps",
                 brand,
-            )
-            .field("Owner", format!("<@{}>", v.owner_id), true)
-            .field("Node", v.node.clone(), true)
-            .field("Runtime", v.runtime.clone(), true)
-            .field(
-                format!("CPU \u{2022} {} vCPU", v.cpu),
-                tokens::progress_bar(cpu_pct, 10),
-                true,
-            )
-            .field(
-                format!("RAM \u{2022} {} MiB", v.memory_mb),
-                tokens::progress_bar(mem_pct, 10),
-                true,
-            )
-            .field(
-                format!("Disk \u{2022} {} GiB", v.disk_gb),
-                tokens::progress_bar(disk_pct, 10),
-                true,
-            )
-            .field("Created", format!("<t:{}:R>", v.created_at), true)
-            .field(
-                "Health score",
-                format!("**{}/100**", v.health_score()),
-                true,
-            )
+            );
+            embed = embed
+                .field("Owner", format!("<@{}>", v.owner_id), true)
+                .field("Node", v.node.clone(), true)
+                .field("Runtime", v.runtime.clone(), true)
+                .field(
+                    format!("CPU \u{2022} {} vCPU", v.cpu),
+                    tokens::progress_bar(cpu_pct, 10),
+                    true,
+                )
+                .field(
+                    format!("RAM \u{2022} {} MiB", v.memory_mb),
+                    tokens::progress_bar(mem_pct, 10),
+                    true,
+                )
+                .field(
+                    format!("Disk \u{2022} {} GiB", v.disk_gb),
+                    tokens::progress_bar(disk_pct, 10),
+                    true,
+                )
+                .field("Created", format!("<t:{}:R>", v.created_at), true)
+                .field(
+                    "Health score",
+                    format!("**{}/100**", v.health_score()),
+                    true,
+                );
+            if let Some(url) = super::branding::status_icon(&v.status) {
+                embed = embed.thumbnail(url);
+            }
+            embed
         })
         .components(components::vps_action_rows(&v.id))
 }

@@ -1,6 +1,7 @@
 //! Admin VPS commands: expiry control, suspension, purge, claim, KVM.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use poise::serenity_prelude as serenity;
 
 use super::{catalog, check_permission, send_card, Context, Error};
 use crate::security::rbac::Permission;
@@ -520,83 +521,163 @@ pub async fn suspension_logs(ctx: Context<'_>, name: Option<String>) -> Result<(
     Ok(())
 }
 
-/// Owner: stop every running VPS.
-#[poise::command(prefix_command, rename = "stop-vps-all")]
-pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::Owner).await? {
+/// Bulk fleet lifecycle action, shared by the fleet commands and their
+/// confirmation buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetKind {
+    Stop,
+    Restart,
+    Start,
+}
+
+impl FleetKind {
+    /// Lowercase verb used in custom ids, audit entries and titles.
+    pub fn verb(self) -> &'static str {
+        match self {
+            FleetKind::Stop => "stop",
+            FleetKind::Restart => "restart",
+            FleetKind::Start => "start",
+        }
+    }
+
+    /// Status a VPS must be in for this action to apply.
+    fn targets(self, status: &str) -> bool {
+        match self {
+            FleetKind::Stop | FleetKind::Restart => status == "running",
+            FleetKind::Start => status == "stopped",
+        }
+    }
+
+    fn action(self) -> vps::LifecycleAction {
+        match self {
+            FleetKind::Stop => vps::LifecycleAction::Stop { force: true },
+            FleetKind::Restart => vps::LifecycleAction::Restart,
+            FleetKind::Start => vps::LifecycleAction::Start,
+        }
+    }
+}
+
+/// Run `kind` across every eligible VPS. Returns `(succeeded, failed)`.
+pub async fn fleet_bulk(
+    data: &crate::commands::Data,
+    kind: FleetKind,
+    actor: u64,
+) -> (usize, usize) {
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    if let Ok(rows) = repo::list_all(data.db.pool()).await {
+        for row in rows.iter().filter(|r| kind.targets(&r.status)) {
+            match vps::lifecycle(&data.db, &data.runtimes, row, kind.action()).await {
+                Ok(_) => done += 1,
+                Err(_) => failed += 1,
+            }
+        }
+    }
+    crate::security::audit::record(
+        &data.db,
+        actor,
+        None,
+        &format!("{}-all", kind.verb()),
+        "fleet",
+        "ok",
+        &format!("succeeded={done} failed={failed}"),
+    )
+    .await;
+    (done, failed)
+}
+
+/// Fleet confirmation card: a warning embed plus Confirm / Cancel / Help.
+fn fleet_confirm_card(brand: &str, kind: FleetKind, count: usize, icons: ui::Icons) -> ui::Card {
+    let title = match kind {
+        FleetKind::Stop => "Stop all running VPS?",
+        FleetKind::Restart => "Restart all running VPS?",
+        FleetKind::Start => "Start all stopped VPS?",
+    };
+    let noun = match kind {
+        FleetKind::Start => "stopped",
+        _ => "running",
+    };
+    let desc = format!(
+        "This will {} **{count}** {noun} instance{} fleet-wide.\n\n\
+         Press **Confirm** to proceed, or **Cancel** to abort.",
+        kind.verb(),
+        if count == 1 { "" } else { "s" },
+    );
+    let confirm_id = format!("aur:confirm:{}-all:run", kind.verb());
+    let cancel_id = format!("aur:cancel:{}-all", kind.verb());
+    ui::Card::new()
+        .embed(|_e| ui::card::base_embed(title, &desc, ui::tokens::WARNING, "vps", brand))
+        .components(vec![serenity::CreateActionRow::Buttons(vec![
+            icons
+                .button(confirm_id, "confirm", "", "Confirm")
+                .style(serenity::ButtonStyle::Danger),
+            icons
+                .button(cancel_id, "cancel", "", "Cancel")
+                .style(serenity::ButtonStyle::Secondary),
+            icons
+                .button("aur:help:home:0", "help", "", "Help")
+                .style(serenity::ButtonStyle::Secondary),
+        ])])
+}
+
+/// Shared gate for the fleet commands: permission check, count and confirm.
+async fn fleet_gate(
+    ctx: Context<'_>,
+    kind: FleetKind,
+    permission: Permission,
+) -> Result<(), Error> {
+    if !check_permission(ctx, permission).await? {
         return Ok(());
     }
     let data = ctx.data();
     let brand = &data.config.brand;
-    if confirm.as_deref() != Some("confirm") {
+    let rows = repo::list_all(data.db.pool()).await?;
+    let count = rows.iter().filter(|r| kind.targets(&r.status)).count();
+    if count == 0 {
+        let noun = match kind {
+            FleetKind::Start => "stopped",
+            _ => "running",
+        };
         send_card(
             ctx,
-            ui::confirm(
+            ui::info(
                 "vps",
                 brand,
-                "Stop ALL running VPS?",
-                "This stops every running instance fleet-wide. Run `&stop-vps-all confirm` to proceed.",
-                "aur:confirm:stop-vps-all:all",
-                "aur:cancel:stop-all",
-                ui::Icons::for_guild(ctx.guild_id()),
+                "Nothing to do",
+                &format!("There are no {noun} VPS to {} right now.", kind.verb()),
             ),
         )
         .await?;
         return Ok(());
     }
-    let rows = repo::list_all(data.db.pool()).await?;
-    let running = rows.iter().filter(|r| r.status == "running").count();
-    let handle = send_card(
+    send_card(
         ctx,
-        ui::busy(
-            "vps",
-            brand,
-            &format!("{}Stopping fleet…", ui::emoji::icon_spaced("stop")),
-            &format!("Stopping all {running} running VPS fleet-wide."),
-            "about 5\u{2013}20 seconds per VPS",
-        ),
+        fleet_confirm_card(brand, kind, count, ui::Icons::for_guild(ctx.guild_id())),
     )
     .await?;
-    let mut stopped = 0usize;
-    let mut failed = 0usize;
-    for row in rows.iter().filter(|r| r.status == "running") {
-        if vps::lifecycle(
-            &data.db,
-            &data.runtimes,
-            row,
-            vps::LifecycleAction::Stop { force: true },
-        )
-        .await
-        .is_ok()
-        {
-            stopped += 1;
-        } else {
-            failed += 1;
-        }
-    }
-    crate::security::audit::record(
-        &data.db,
-        ctx.author().id.get(),
-        ctx.guild_id().map(|g| g.get()),
-        "stop-vps-all",
-        "fleet",
-        "ok",
-        &format!("stopped={stopped} failed={failed}"),
-    )
-    .await;
-    handle
-        .edit(
-            ctx,
-            ui::success(
-                "vps",
-                brand,
-                "Fleet stopped",
-                &format!("Stopped {stopped} VPS; {failed} failed."),
-            )
-            .into_reply(),
-        )
-        .await?;
     Ok(())
+}
+
+/// Owner: stop every running VPS.
+#[poise::command(
+    prefix_command,
+    rename = "stop-all",
+    aliases("stop-vps-all", "fleet-stop")
+)]
+pub async fn stop_all(ctx: Context<'_>) -> Result<(), Error> {
+    fleet_gate(ctx, FleetKind::Stop, Permission::Owner).await
+}
+
+/// Admin: restart every running VPS.
+#[poise::command(prefix_command, rename = "restart-all", aliases("fleet-restart"))]
+pub async fn restart_all(ctx: Context<'_>) -> Result<(), Error> {
+    fleet_gate(ctx, FleetKind::Restart, Permission::Admin).await
+}
+
+/// Admin: start every stopped VPS.
+#[poise::command(prefix_command, rename = "start-all", aliases("fleet-start"))]
+pub async fn start_all(ctx: Context<'_>) -> Result<(), Error> {
+    fleet_gate(ctx, FleetKind::Start, Permission::Admin).await
 }
 
 /// Admin: delete expired VPS instances (confirm required).

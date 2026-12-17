@@ -819,6 +819,72 @@ pub async fn list_all(ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Admin: list every VPS (explicit fleet inventory).
+#[poise::command(prefix_command, rename = "list-all-vps", aliases("all-vps"))]
+pub async fn list_all_vps(ctx: Context<'_>) -> Result<(), Error> {
+    fleet_list(ctx, None, "Fleet inventory", "all", "No VPS exist yet.").await
+}
+
+/// Admin: list stopped VPS.
+#[poise::command(prefix_command, rename = "list-all-stopped", aliases("stopped-vps"))]
+pub async fn list_all_stopped(ctx: Context<'_>) -> Result<(), Error> {
+    fleet_list(
+        ctx,
+        Some("stopped"),
+        "Stopped VPS",
+        "stopped",
+        "No stopped VPS right now.",
+    )
+    .await
+}
+
+/// Admin: list running VPS.
+#[poise::command(prefix_command, rename = "list-all-running", aliases("running-vps"))]
+pub async fn list_all_running(ctx: Context<'_>) -> Result<(), Error> {
+    fleet_list(
+        ctx,
+        Some("running"),
+        "Running VPS",
+        "running",
+        "No running VPS right now.",
+    )
+    .await
+}
+
+/// Shared body for the fleet list commands, optionally filtered by status.
+async fn fleet_list(
+    ctx: Context<'_>,
+    status: Option<&str>,
+    title: &str,
+    view: &str,
+    empty: &str,
+) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let rows = repo::list_all(data.db.pool()).await?;
+    let now = chrono::Utc::now().timestamp();
+    let lines: Vec<String> = rows
+        .iter()
+        .filter(|v| status.is_none_or(|s| v.status == s))
+        .map(|v| {
+            format!(
+                "{} \u{2022} owner <@{}> \u{2022} node {}",
+                ui::vps_line(v, now),
+                v.owner_id,
+                v.node
+            )
+        })
+        .collect();
+    send_card(
+        ctx,
+        ui::list_page("vps", &data.config.brand, title, &lines, 0, 10, view, empty),
+    )
+    .await?;
+    Ok(())
+}
+
 /// List raw runtime instances.
 #[poise::command(prefix_command, rename = "lxc-list", aliases("instances"))]
 pub async fn lxc_list(ctx: Context<'_>) -> Result<(), Error> {

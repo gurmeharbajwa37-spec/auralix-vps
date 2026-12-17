@@ -1,5 +1,7 @@
 //! Monitoring: thresholds, alerts, resource checks and host health.
 
+use std::time::Duration;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -199,6 +201,174 @@ pub async fn host_health(data: &crate::commands::Data) -> HostHealth {
         db_ok,
         backlog,
     }
+}
+
+/// Live host machine resource snapshot (the machine the bot itself runs on).
+#[derive(Debug, Clone)]
+pub struct HostUsage {
+    /// Sampled CPU utilisation percent.
+    pub cpu_pct: f64,
+    /// Total host memory in MiB.
+    pub mem_total_mib: u64,
+    /// Used host memory in MiB.
+    pub mem_used_mib: u64,
+    /// Host memory utilisation percent.
+    pub mem_pct: f64,
+    /// Root filesystem total bytes.
+    pub disk_total: Option<u64>,
+    /// Root filesystem free bytes.
+    pub disk_free: Option<u64>,
+    /// Root filesystem utilisation percent.
+    pub disk_pct: Option<f64>,
+    /// Host uptime seconds (from `/proc/uptime`).
+    pub uptime_s: i64,
+    /// 1/5/15-minute load averages.
+    pub load_1: f64,
+    pub load_5: f64,
+    pub load_15: f64,
+}
+
+/// Collect a host resource snapshot. CPU is sampled over ~250 ms.
+pub async fn host_usage() -> HostUsage {
+    let cpu_pct = sample_cpu_pct().await;
+    let (mem_total_mib, mem_used_mib, mem_pct) = mem_info();
+    let (disk_total, disk_free, disk_pct) = disk_info();
+    let (load_1, load_5, load_15) = load_avg();
+    HostUsage {
+        cpu_pct,
+        mem_total_mib,
+        mem_used_mib,
+        mem_pct,
+        disk_total,
+        disk_free,
+        disk_pct,
+        uptime_s: host_uptime_s(),
+        load_1,
+        load_5,
+        load_15,
+    }
+}
+
+/// Sample `/proc/stat` twice to compute CPU utilisation percent.
+async fn sample_cpu_pct() -> f64 {
+    let read = || {
+        std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| s.lines().next().map(str::to_string))
+    };
+    let parse = |line: String| -> Option<(u64, u64)> {
+        let cols: Vec<u64> = line
+            .split_whitespace()
+            .skip(1)
+            .filter_map(|c| c.parse().ok())
+            .collect();
+        if cols.len() >= 4 {
+            // idle + iowait count as non-busy.
+            let idle = cols[3] + cols.get(4).copied().unwrap_or(0);
+            let total: u64 = cols.iter().sum();
+            Some((total, idle))
+        } else {
+            None
+        }
+    };
+    let first = read().and_then(parse);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let second = read().and_then(parse);
+    match (first, second) {
+        (Some((t0, i0)), Some((t1, i1))) => {
+            let dt = t1.saturating_sub(t0);
+            let di = i1.saturating_sub(i0);
+            if dt == 0 {
+                0.0
+            } else {
+                (1.0 - di as f64 / dt as f64) * 100.0
+            }
+        }
+        _ => 0.0,
+    }
+}
+
+/// Host memory totals from `/proc/meminfo` (MiB + percent used).
+fn mem_info() -> (u64, u64, f64) {
+    let txt = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mut total_kib = 0u64;
+    let mut avail_kib = 0u64;
+    for line in txt.lines() {
+        let val = |prefix: &str| -> u64 {
+            line.strip_prefix(prefix)
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        };
+        if line.starts_with("MemTotal:") {
+            total_kib = val("MemTotal:");
+        } else if line.starts_with("MemAvailable:") {
+            avail_kib = val("MemAvailable:");
+        }
+    }
+    let total_mib = total_kib / 1024;
+    let used_mib = total_mib.saturating_sub(avail_kib / 1024);
+    let pct = if total_mib > 0 {
+        used_mib as f64 / total_mib as f64 * 100.0
+    } else {
+        0.0
+    };
+    (total_mib, used_mib, pct)
+}
+
+/// Root filesystem totals via `df -Pk /` (bytes + percent used).
+fn disk_info() -> (Option<u64>, Option<u64>, Option<f64>) {
+    let out = std::process::Command::new("df")
+        .args(["-Pk", "/"])
+        .output()
+        .ok();
+    let text = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    for line in text.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4 {
+            if let (Ok(total_kib), Ok(avail_kib)) = (cols[1].parse::<u64>(), cols[3].parse::<u64>())
+            {
+                let total = total_kib * 1024;
+                let free = avail_kib * 1024;
+                let pct = if total > 0 {
+                    (total - free) as f64 / total as f64 * 100.0
+                } else {
+                    0.0
+                };
+                return (Some(total), Some(free), Some(pct));
+            }
+        }
+    }
+    (None, None, None)
+}
+
+/// Host uptime seconds from `/proc/uptime`.
+fn host_uptime_s() -> i64 {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .next()
+                .and_then(|f| f.parse::<f64>().ok())
+        })
+        .map(|f| f as i64)
+        .unwrap_or(0)
+}
+
+/// 1/5/15-minute load averages from `/proc/loadavg`.
+fn load_avg() -> (f64, f64, f64) {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| {
+            let mut it = s.split_whitespace();
+            let a = it.next().and_then(|v| v.parse().ok());
+            let b = it.next().and_then(|v| v.parse().ok());
+            let c = it.next().and_then(|v| v.parse().ok());
+            Some((a?, b?, c?))
+        })
+        .unwrap_or((0.0, 0.0, 0.0))
 }
 
 /// Neofetch-style card body for a VPS.

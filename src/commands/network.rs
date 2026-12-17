@@ -89,7 +89,7 @@ pub async fn ports_add_user(
     port: Option<u16>,
     protocol: Option<String>,
 ) -> Result<(), Error> {
-    if !check_permission(ctx, Permission::VpsUser).await? {
+    if !check_permission(ctx, Permission::Admin).await? {
         return Ok(());
     }
     let data = ctx.data();

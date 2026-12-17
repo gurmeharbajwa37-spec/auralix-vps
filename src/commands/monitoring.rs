@@ -288,6 +288,66 @@ pub async fn system_health(ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Admin: host machine resource usage and uptime.
+#[poise::command(prefix_command, rename = "usage", aliases("host-usage", "host"))]
+pub async fn usage(ctx: Context<'_>) -> Result<(), Error> {
+    if !check_permission(ctx, Permission::Admin).await? {
+        return Ok(());
+    }
+    let data = ctx.data();
+    let brand = &data.config.brand;
+    let h = crate::monitoring::host_usage().await;
+    let gib = |mib: u64| format!("{:.1} GiB", mib as f64 / 1024.0);
+    let gib_b = |b: u64| {
+        format!(
+            "{} GiB",
+            (b as f64 / (1024.0 * 1024.0 * 1024.0)).round() as u64
+        )
+    };
+    let disk_free = h.disk_free.map(gib_b).unwrap_or_else(|| "unknown".into());
+    let cpu_line = format!("**CPU**  {}", ui::tokens::progress_bar(h.cpu_pct, 14));
+    let ram_line = format!(
+        "**RAM**  {}  •  {} / {}",
+        ui::tokens::progress_bar(h.mem_pct, 14),
+        gib(h.mem_used_mib),
+        gib(h.mem_total_mib)
+    );
+    let disk_line = format!(
+        "**Disk**  {}  •  {} free",
+        ui::tokens::progress_bar(h.disk_pct.unwrap_or(0.0), 14),
+        disk_free
+    );
+    let desc = format!(
+        "{}{}\n{}{}\n{}{}\n\n{}**Uptime**  {}\n{}**Load**  {:.2} / {:.2} / {:.2}",
+        ui::emoji::icon_spaced("status"),
+        cpu_line,
+        ui::emoji::icon_spaced("resources"),
+        ram_line,
+        ui::emoji::icon_spaced("node"),
+        disk_line,
+        ui::emoji::icon_spaced("expiry"),
+        crate::monitoring::format_duration(h.uptime_s),
+        ui::emoji::icon_spaced("usage"),
+        h.load_1,
+        h.load_5,
+        h.load_15,
+    );
+    send_card(
+        ctx,
+        ui::Card::new().embed(|_e| {
+            ui::card::base_embed(
+                format!("{}Host resource usage", ui::emoji::icon_spaced("usage")),
+                &desc,
+                ui::tokens::ACCENT,
+                "monitoring",
+                brand,
+            )
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Threshold check with per-resource results.
 #[poise::command(prefix_command, rename = "resource-check")]
 pub async fn resource_check(ctx: Context<'_>, name: Option<String>) -> Result<(), Error> {

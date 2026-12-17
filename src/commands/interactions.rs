@@ -662,6 +662,14 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
             "Destroying every expired instance and its data.".to_string(),
             "about 10\u{2013}30 seconds per VPS",
         ),
+        "stop-all" | "restart-all" | "start-all" => {
+            let verb = action.strip_suffix("-all").unwrap_or(action);
+            (
+                format!("{}{}ing fleet…", ui::emoji::icon_spaced(verb), verb),
+                format!("{verb}ing all eligible VPS fleet-wide."),
+                "about 5\u{2013}20 seconds per VPS",
+            )
+        }
         _ => (
             format!("{}Running confirmation…", ui::emoji::icon_spaced("confirm")),
             "Applying the confirmed action.".to_string(),
@@ -749,6 +757,28 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
                 &data.config.brand,
                 "Purge complete",
                 &desc,
+            ))
+            .await;
+        }
+        "stop-all" | "restart-all" | "start-all" => {
+            use crate::commands::vps_admin::FleetKind;
+            let kind = match action {
+                "stop-all" => FleetKind::Stop,
+                "restart-all" => FleetKind::Restart,
+                _ => FleetKind::Start,
+            };
+            let (done, failed) =
+                crate::commands::vps_admin::fleet_bulk(data, kind, ctx.user()).await;
+            let label = match kind {
+                FleetKind::Stop => "Stopped",
+                FleetKind::Restart => "Restarted",
+                FleetKind::Start => "Started",
+            };
+            ctx.edit_message_with(ui::success(
+                "vps",
+                &data.config.brand,
+                "Fleet action complete",
+                &format!("{label} {done} VPS; {failed} failed."),
             ))
             .await;
         }

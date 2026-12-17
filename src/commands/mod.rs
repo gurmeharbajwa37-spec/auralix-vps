@@ -21,6 +21,7 @@ pub mod nodes;
 pub mod plans;
 pub mod prefix_cmds;
 pub mod ptero;
+pub mod purge;
 pub mod vps;
 pub mod vps_admin;
 
@@ -373,6 +374,7 @@ pub fn command_list() -> Vec<poise::Command<Data, Error>> {
         vps_admin::restart_all(),
         vps_admin::start_all(),
         vps_admin::purge_inactive(),
+        purge::purge(),
         vps_admin::cleanup_safe(),
         vps_admin::claim(),
         access::ssh_cmd(),

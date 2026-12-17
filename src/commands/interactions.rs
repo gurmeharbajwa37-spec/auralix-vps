@@ -284,6 +284,11 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
         "dm" => retry_dm(&ctx, &parts).await,
         "confirm" => confirm_action(&ctx, &parts).await,
         "cancel" => cancel_action(&ctx).await,
+        "purge" => {
+            let decision = parts.get(2).copied().unwrap_or_default();
+            let vps_ref = parts.get(3).copied().unwrap_or_default();
+            crate::commands::purge::handle_decision(&ctx, decision, vps_ref).await
+        }
         "create" => create_action(&ctx, &parts).await,
         "manage" => {
             let action = parts.get(2).copied().unwrap_or_default();

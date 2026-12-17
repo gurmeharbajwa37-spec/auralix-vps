@@ -343,6 +343,15 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Start every stopped VPS fleet-wide",
     },
     CommandInfo {
+        name: "purge",
+        aliases: &["request-purge"],
+        usage: "purge <name>",
+        example: "purge web-1",
+        category: "vps",
+        permission: Permission::Admin,
+        description: "Ask the owner to Keep or Purge a VPS (by DM)",
+    },
+    CommandInfo {
         name: "purge-inactive",
         aliases: &[],
         usage: "purge-inactive [confirm]",

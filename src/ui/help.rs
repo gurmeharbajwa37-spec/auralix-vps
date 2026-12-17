@@ -70,10 +70,7 @@ pub fn help_overview(brand: &str, prefix: &str, page: usize, icons: Icons) -> Ca
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!(
-                    "{} Help \u{2022} {brand}",
-                    icons.markdown("help", "\u{2753}")
-                ),
+                format!("{} Help \u{2022} {brand}", icons.markdown("help", "")),
                 desc,
                 tokens::ACCENT,
                 "help",
@@ -140,10 +137,7 @@ pub fn help_category(brand: &str, prefix: &str, category: &str, page: usize, ico
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!(
-                    "{} {name} \u{2022} Help",
-                    icons.markdown("help", "\u{2753}")
-                ),
+                format!("{} {name} \u{2022} Help", icons.markdown("help", "")),
                 desc,
                 tokens::INFO,
                 "help",
@@ -249,7 +243,7 @@ pub fn help_search(
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!("{} Search: {query}", icons.markdown("help", "\u{2753}")),
+                format!("{} Search: {query}", icons.markdown("help", "")),
                 desc,
                 tokens::INFO,
                 "help",
@@ -273,7 +267,7 @@ pub fn quick_help(brand: &str, prefix: &str, icons: Icons) -> Card {
     Card::new()
         .embed(|_e| {
             base_embed(
-                format!("{} Quick help", icons.markdown("quick", "\u{26A1}")),
+                format!("{} Quick help", icons.markdown("quick", "")),
                 desc,
                 tokens::INFO,
                 "help",

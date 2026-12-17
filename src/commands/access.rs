@@ -62,7 +62,7 @@ pub async fn ssh_cmd(
                     ui::busy(
                         "access",
                         brand,
-                        "\u{1F511} Preparing SSH access\u{2026}",
+                        &format!("{}Preparing SSH access…", ui::emoji::icon_spaced("ssh")),
                         &format!(
                             "Making sure SSH is running in **{}**, then {} and sending your Termius login by DM.",
                             row.name,
@@ -163,7 +163,7 @@ pub async fn ssh_cmd(
                 ui::busy(
                     "access",
                     brand,
-                    "\u{1F511} Preparing SSH access\u{2026}",
+                    &format!("{}Preparing SSH access…", ui::emoji::icon_spaced("ssh")),
                     &format!(
                         "Making sure the SSH server is installed and running in **{}**, then sending your login details by DM.",
                         row.name
@@ -811,9 +811,9 @@ pub async fn share_terminal(
                     ui::busy(
                         "access",
                         brand,
-                        "\u{1F310} Starting shared SSHX terminal\u{2026}",
+                        &format!("{}Starting shared SSHX terminal…", ui::emoji::icon_spaced("sshx")),
                         &format!(
-                            "Opening a live browser terminal in **{}** to share with <@{target}>. The \u{1F510} link goes to them by DM only.",
+                            "Opening a live browser terminal in **{}** to share with <@{target}>. The link goes to them by DM only.",
                             row.name
                         ),
                         "about 5\u{2013}15 seconds",
@@ -1264,13 +1264,16 @@ pub async fn pinggy(
         )
     };
     let busy_title = if direct {
-        "\u{1F517} Opening direct tunnel\u{2026}"
+        format!("{}Opening direct tunnel…", ui::emoji::icon_spaced("tunnel"))
     } else {
-        "\u{1F517} Connecting Pinggy tunnel\u{2026}"
+        format!(
+            "{}Connecting Pinggy tunnel…",
+            ui::emoji::icon_spaced("tunnel")
+        )
     };
     let handle = send_card(
         ctx,
-        ui::busy("access", brand, busy_title, &tunnel_desc, tunnel_estimate),
+        ui::busy("access", brand, &busy_title, &tunnel_desc, tunnel_estimate),
     )
     .await?;
     match open_tunnel(data, &row, guest_port).await {
@@ -1424,7 +1427,7 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
     };
     let (busy_title, busy_desc) = if direct {
         (
-            "\u{1F517} Confirming direct SSH address\u{2026}",
+            format!("{}Confirming direct SSH address…", ui::emoji::icon_spaced("tunnel")),
             format!(
                 "Re-confirming your direct SSH address for **{}** (it stays the same). It arrives by DM.",
                 row.name
@@ -1432,7 +1435,7 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
         )
     } else {
         (
-            "\u{1F517} Reconnecting Pinggy tunnel\u{2026}",
+            format!("{}Reconnecting Pinggy tunnel…", ui::emoji::icon_spaced("tunnel")),
             format!(
                 "Closing the old tunnel to **{}** and opening a fresh public SSH address. It arrives by DM.",
                 row.name
@@ -1441,7 +1444,7 @@ pub async fn reconnect_pinggy(ctx: Context<'_>, name: Option<String>) -> Result<
     };
     let handle = send_card(
         ctx,
-        ui::busy("access", brand, busy_title, &busy_desc, reconnect_estimate),
+        ui::busy("access", brand, &busy_title, &busy_desc, reconnect_estimate),
     )
     .await?;
     match open_tunnel(data, &row, 22).await {

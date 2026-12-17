@@ -5,7 +5,7 @@ use poise::serenity_prelude as serenity;
 
 use super::card::{base_embed, Card};
 use super::components;
-use super::tokens::{self, icons};
+use super::tokens;
 use crate::vps::models::Vps;
 
 /// Neutral info card.
@@ -79,8 +79,8 @@ pub fn progress(section: &str, brand: &str, title: &str, stage: &str, pct: f64) 
         base_embed(
             title,
             format!(
-                "{} {stage}\n\n{bar}\n\n-# This card updates itself as the job progresses.",
-                icons::WORKING
+                "{}{stage}\n\n{bar}\n\n-# This card updates itself as the job progresses.",
+                super::emoji::icon_spaced("working")
             ),
             tokens::ACCENT,
             section,
@@ -95,14 +95,19 @@ pub fn progress(section: &str, brand: &str, title: &str, stage: &str, pct: f64) 
 /// instead of Discord's generic "bot is thinking…" or silence. Callers
 /// edit this same message with the final result card when done.
 pub fn busy(section: &str, brand: &str, title: &str, description: &str, estimate: &str) -> Card {
-    let starts_with_emoji = title.chars().next().is_some_and(|c| !c.is_ascii());
-    let display_title = if starts_with_emoji {
+    // A title already carrying a custom icon (`<:name:id>`) or a glyph is left
+    // as-is; otherwise prefix the "working" icon (empty when not cached).
+    let has_icon = title.starts_with("<:")
+        || title.starts_with("<a:")
+        || title.chars().next().is_some_and(|c| !c.is_ascii());
+    let display_title = if has_icon {
         title.to_string()
     } else {
-        format!("\u{23F3} {title}")
+        format!("{}{}", super::emoji::icon_spaced("working"), title)
     };
     let desc = format!(
-        "{description}\n\n\u{23F1} **Estimated wait:** {estimate}\n-# Please keep this card open \u{2014} it updates itself when the step finishes. No need to press anything again."
+        "{description}\n\n{}**Estimated wait:** {estimate}\n-# Please keep this card open \u{2014} it updates itself when the step finishes. No need to press anything again.",
+        super::emoji::icon_spaced("expiry")
     );
     Card::new().embed(|_e| base_embed(display_title, desc, tokens::ACCENT, section, brand))
 }
@@ -110,16 +115,12 @@ pub fn busy(section: &str, brand: &str, title: &str, description: &str, estimate
 /// Result card after a long operation completes.
 pub fn result(section: &str, brand: &str, ok: bool, title: &str, description: &str) -> Card {
     let color = if ok { tokens::SUCCESS } else { tokens::ERROR };
-    let icon = if ok { "\u{2705}" } else { icons::FAILED };
-    Card::new().embed(|_e| {
-        base_embed(
-            title,
-            format!("{icon} {description}"),
-            color,
-            section,
-            brand,
-        )
-    })
+    let icon = if ok {
+        super::emoji::icon_spaced("confirm")
+    } else {
+        super::emoji::icon_spaced("error")
+    };
+    Card::new().embed(|_e| base_embed(title, format!("{icon}{description}"), color, section, brand))
 }
 
 /// Confirm dialog with Confirm / Cancel buttons.
@@ -157,7 +158,7 @@ pub fn confirm(
 
 /// Rich card for a single VPS.
 pub fn vps_card(v: &Vps, brand: &str, now_ts: i64, icons: super::Icons) -> Card {
-    let icon = tokens::icon_for_status(&v.status);
+    let icon = super::emoji::icon_spaced(super::emoji::status_icon_key(&v.status));
     let color = tokens::color_for_status(&v.status);
     let expiry = match v.expires_at {
         Some(exp) => tokens::countdown(exp, now_ts),
@@ -169,7 +170,7 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64, icons: super::Icons) -> Card 
     Card::new()
         .embed(|_e| {
             let mut embed = base_embed(
-                format!("{icon} {}", v.name),
+                format!("{icon}{}", v.name),
                 format!(
                     "Status: **{}**\u{2003}{}\u{2003}Expiry: **{expiry}**",
                     v.status, v.os
@@ -213,13 +214,13 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64, icons: super::Icons) -> Card 
 
 /// Compact line for lists.
 pub fn vps_line(v: &Vps, now_ts: i64) -> String {
-    let icon = tokens::icon_for_status(&v.status);
+    let icon = super::emoji::icon_spaced(super::emoji::status_icon_key(&v.status));
     let expiry = match v.expires_at {
         Some(exp) => tokens::countdown(exp, now_ts),
         None => "\u{221E}".into(),
     };
     format!(
-        "{icon} **{}** \u{2022} {} \u{2022} {}c/{}M/{}G \u{2022} {expiry}",
+        "{icon}**{}** \u{2022} {} \u{2022} {}c/{}M/{}G \u{2022} {expiry}",
         v.name, v.status, v.cpu, v.memory_mb, v.disk_gb
     )
 }
@@ -237,11 +238,11 @@ pub fn node_card(
     brand: &str,
 ) -> Card {
     let icon = if status == "online" {
-        icons::HEALTHY
+        super::emoji::icon_spaced("health")
     } else if status == "offline" {
-        icons::UNHEALTHY
+        super::emoji::icon_spaced("error")
     } else {
-        icons::DOT
+        super::emoji::icon_spaced("info")
     };
     let load = if capacity > 0 {
         (capacity_used as f64 / capacity as f64) * 100.0
@@ -250,7 +251,7 @@ pub fn node_card(
     };
     Card::new().embed(|_e| {
         base_embed(
-            format!("{icon} Node {name}"),
+            format!("{icon}Node {name}"),
             format!(
                 "Kind: **{kind}** \u{2022} Runtime: **{runtime}** \u{2022} Status: **{status}**"
             ),
@@ -388,7 +389,9 @@ mod tests {
         assert!(json.contains("Connecting Pinggy tunnel"));
         assert!(json.contains("Estimated wait"));
         assert!(json.contains("10"));
-        // Plain titles get the hourglass prefix automatically.
+        // Plain titles are prefixed with the "working" icon when the icon
+        // cache is populated; with an empty cache (tests) they render clean
+        // text and must never carry a Unicode hourglass.
         let card = busy(
             "vps",
             "Auralix VPS",
@@ -398,7 +401,7 @@ mod tests {
         );
         let json = serde_json::to_string(&card.into_message()).unwrap_or_default();
         assert!(json.contains("Starting web-1"));
-        assert!(json.contains('\u{23F3}'));
+        assert!(!json.contains('\u{23F3}'));
     }
 
     #[test]

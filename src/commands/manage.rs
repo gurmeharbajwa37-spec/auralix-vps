@@ -170,12 +170,15 @@ pub async fn manage(
         })
         .collect();
     let title = if target_owner == author {
-        "\u{1F5A5}\u{FE0F} Manage VPS".to_string()
+        format!("{}Manage VPS", ui::emoji::icon_spaced("manage"))
     } else {
-        format!("\u{1F5A5}\u{FE0F} Manage VPS \u{2022} <@{target_owner}>")
+        format!(
+            "{}Manage VPS  •  <@{target_owner}>",
+            ui::emoji::icon_spaced("manage")
+        )
     };
     let desc = format!(
-        "\u{1F4E6} **{}** instance{} found. Pick one below to open its management panel.",
+        "**{}** instance{} found. Pick one below to open its management panel.",
         list.len(),
         if list.len() == 1 { "" } else { "s" }
     );
@@ -304,7 +307,6 @@ fn usage_bars(v: &Vps) -> String {
 
 fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool, icons: ui::Icons) -> ui::Card {
     let brand = &data.config.brand;
-    let dot = ui::tokens::status_dot(&v.status);
     let label = ui::tokens::status_label(&v.status);
     let score = v.health_score();
     let health_label = crate::vps::health::score_label(score);
@@ -313,65 +315,89 @@ fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool, icons: ui::Ico
         None => "Never expires".into(),
     };
     let guidance = match v.status.as_str() {
-        "running" => "Your server is online. Use the buttons below to connect or manage it.",
-        "stopped" => "Your server is stopped. Press \u{25B6}\u{FE0F} **Start** to bring it online.",
-        "suspended" => "This server is suspended. Contact an admin to unsuspend it.",
-        "creating" => "This server is being created — it will be ready in a moment.",
+        "running" => {
+            "Online and accepting connections. Use the buttons below to connect or manage it."
+        }
+        "stopped" => "Powered off. Press **Start** to bring it back online.",
+        "suspended" => "Suspended by an administrator. Contact staff to unsuspend it.",
+        "creating" => "Provisioning in progress — it will be ready in a moment.",
         _ => "Use the buttons below to manage this server.",
     };
+    let status_icon = match v.status.as_str() {
+        "running" => ui::emoji::icon_spaced("start"),
+        "stopped" => ui::emoji::icon_spaced("stop"),
+        "suspended" => ui::emoji::icon_spaced("suspended"),
+        "creating" => ui::emoji::icon_spaced("working"),
+        "failed" | "error" => ui::emoji::icon_spaced("error"),
+        _ => String::new(),
+    };
     let suspended_note = if v.suspended {
-        " \u{26D4} Suspended"
+        format!("  {}", ui::emoji::icon("suspended"))
     } else {
-        ""
+        String::new()
     };
     let mut desc = format!(
-        "{dot} **{label}**{suspended_note} \u{2022} **{}** \u{2022} {}\n{guidance}",
+        "{status_icon}**{label}**{suspended_note}  \n**{}**  •  {}\n{}\n",
         v.os,
-        specs_line(v)
+        specs_line(v),
+        guidance
     );
     if missing {
-        desc.push_str(
-            "\n\n\u{26A0} The runtime instance is missing. Press **\u{1F4BF} Reinstall** to recreate it.",
-        );
+        desc.push_str(&format!(
+            "\n{}The runtime instance is missing. Press **Reinstall** to recreate it.",
+            ui::emoji::icon_spaced("warning")
+        ));
     }
     ui::Card::new()
         .embed(|_e| {
             let mut embed = ui::card::base_embed(
-                format!(
-                    "{} {}",
-                    icons.markdown("manage", "\u{1F5A5}\u{FE0F}"),
-                    v.name
-                ),
-                desc.as_str(),
+                format!("{}{}", ui::emoji::icon_spaced("manage"), v.name),
+                desc.trim(),
                 ui::tokens::color_for_status(&v.status),
                 "manage",
                 brand,
             )
             .field(
-                format!("{} Status", icons.markdown("status", "\u{1F4CA}")),
-                format!("{dot} **{label}**\nCreated <t:{}:R>", v.created_at),
+                format!("{}Status", ui::emoji::icon_spaced("status")),
+                format!("**{label}**\nCreated <t:{}:R>", v.created_at),
                 true,
             )
             .field(
-                "\u{1F427} System",
+                format!("{}System", ui::emoji::icon_spaced("system")),
                 format!("**{}**\n`{}`", v.os, v.image),
                 true,
             )
-            .field("\u{1F9E0} Resources", specs_line(v), true)
-            .field("\u{1F4C8} Live usage", usage_bars(v), false)
             .field(
-                format!("{} Health", icons.markdown("health", "\u{1F49A}")),
+                format!("{}Resources", ui::emoji::icon_spaced("resources")),
+                specs_line(v),
+                true,
+            )
+            .field(
+                format!("{}Health", ui::emoji::icon_spaced("health")),
                 format!(
-                    "{} \u{2022} **{score}/100** {health_label}",
+                    "{}  •  **{score}/100** {health_label}",
                     ui::tokens::progress_bar(f64::from(score), 8)
                 ),
                 true,
             )
-            .field("\u{23F3} Expiry", expiry, true)
-            .field("\u{1F464} Owner", format!("<@{}>", v.owner_id), true)
             .field(
-                "\u{1F310} Node",
-                format!("**{}** \u{2022} {}\n`{}`", v.node, v.runtime, v.id),
+                format!("{}Live usage", ui::emoji::icon_spaced("usage")),
+                usage_bars(v),
+                false,
+            )
+            .field(
+                format!("{}Expiry", ui::emoji::icon_spaced("expiry")),
+                expiry,
+                true,
+            )
+            .field(
+                format!("{}Owner", ui::emoji::icon_spaced("owner")),
+                format!("<@{}>", v.owner_id),
+                true,
+            )
+            .field(
+                format!("{}Node", ui::emoji::icon_spaced("node")),
+                format!("**{}**  •  {}\n`{}`", v.node, v.runtime, v.id),
                 true,
             );
             if let Some(url) = ui::branding::status_icon(&v.status) {
@@ -398,25 +424,27 @@ fn action_notice(
     // Consistent premium footer line so every button response shows which
     // server it acted on, its state and its specs at a glance.
     let context = format!(
-        "\n\n-# {} \u{2022} {} **{}** \u{2022} {}",
+        "\n\n-# {}  {}**{}**  •  {}",
         v.name,
-        ui::tokens::status_dot(&v.status),
+        ui::emoji::icon_spaced(ui::emoji::status_icon_key(&v.status)),
         ui::tokens::status_label(&v.status),
         specs_line(v)
     );
     let full_desc = format!("{desc}{context}");
-    // Prefix plain titles with an outcome emoji (custom icon when this guild
-    // has one, otherwise the Unicode glyph); titles that already start with an
-    // emoji are left as-is.
-    let starts_with_emoji = title.chars().next().is_some_and(|c| !c.is_ascii());
-    let display_title = if starts_with_emoji {
+    // Prefix plain titles with the matching outcome icon; titles that already
+    // start with an icon are left as-is.
+    let starts_with_icon = title
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_ascii() || c == '<');
+    let display_title = if starts_with_icon {
         title.to_string()
     } else if color == ui::tokens::SUCCESS {
-        format!("{} {title}", icons.markdown("confirm", "\u{2705}"))
+        format!("{}{}", ui::emoji::icon_spaced("confirm"), title)
     } else if color == ui::tokens::WARNING || color == ui::tokens::ERROR {
-        format!("{} {title}", icons.markdown("warning", "\u{26A0}\u{FE0F}"))
+        format!("{}{}", ui::emoji::icon_spaced("warning"), title)
     } else {
-        format!("{} {title}", icons.markdown("info", "\u{2139}\u{FE0F}"))
+        format!("{}{}", ui::emoji::icon_spaced("info"), title)
     };
     ui::Card::new()
         .embed(|_e| {
@@ -524,7 +552,7 @@ pub async fn handle_pick(ctx: &InteractionCtx) -> AResult<()> {
     ctx.begin_public(ui::busy(
         "manage",
         &ctx.data.config.brand,
-        "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
+        &format!("{}Opening manage panel…", ui::emoji::icon_spaced("manage")),
         &format!("Loading the live status of **{}**.", vps_row.name),
         "a few seconds",
     ))
@@ -557,7 +585,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F504} Refreshing panel\u{2026}",
+                &format!("{}Refreshing panel…", ui::emoji::icon_spaced("refresh")),
                 &format!("Fetching live metrics for **{}**.", vps_row.name),
                 "a few seconds",
             ))
@@ -572,21 +600,21 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     vps::LifecycleAction::Start,
                     "manage-start",
                     "Start",
-                    "\u{25B6}\u{FE0F} Starting\u{2026}",
+                    &format!("{}Starting…", ui::emoji::icon_spaced("start")),
                     "Powering on and waiting for the instance to report running.",
                 ),
                 "stop" => (
                     vps::LifecycleAction::Stop { force: false },
                     "manage-stop",
                     "Stop",
-                    "\u{23F9}\u{FE0F} Stopping\u{2026}",
+                    &format!("{}Stopping…", ui::emoji::icon_spaced("stop")),
                     "Shutting down gracefully and waiting for the instance to stop.",
                 ),
                 _ => (
                     vps::LifecycleAction::Restart,
                     "manage-restart",
                     "Restart",
-                    "\u{1F501} Restarting\u{2026}",
+                    &format!("{}Restarting…", ui::emoji::icon_spaced("restart")),
                     "Restarting the instance and waiting for it to come back.",
                 ),
             };
@@ -619,10 +647,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             let card = ui::Card::new()
                 .embed(|_e| {
                     let mut embed = ui::card::base_embed(
-                        format!(
-                            "{} Reinstall VPS?",
-                            icons.markdown("reinstall", "\u{267B}\u{FE0F}")
-                        ),
+                        format!("{} Reinstall VPS?", ui::emoji::icon_spaced("reinstall")),
                         &desc,
                         ui::tokens::WARNING,
                         "manage",
@@ -637,8 +662,8 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .field(
                         "Status",
                         format!(
-                            "{} **{}**",
-                            ui::tokens::status_dot(&vps_row.status),
+                            "{}**{}**",
+                            ui::emoji::icon_spaced(ui::emoji::status_icon_key(&vps_row.status)),
                             ui::tokens::status_label(&vps_row.status)
                         ),
                         true,
@@ -681,10 +706,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             let card = ui::Card::new()
                 .embed(|_e| {
                     let mut embed = ui::card::base_embed(
-                        format!(
-                            "{} Select new OS",
-                            icons.markdown("reinstall", "\u{267B}\u{FE0F}")
-                        ),
+                        format!("{} Select new OS", ui::emoji::icon_spaced("reinstall")),
                         &desc,
                         ui::tokens::WARNING,
                         "manage",
@@ -725,7 +747,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F4BF} Reinstalling\u{2026}",
+                &format!("{}Reinstalling…", ui::emoji::icon_spaced("reinstall")),
                 &format!(
                     "Erasing **{}** and installing a fresh **{}**. This card updates when the new system is ready; the new root password arrives by DM via **SSH**.",
                     vps_row.name, image.label
@@ -786,7 +808,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F511} Preparing SSH access\u{2026}",
+                &format!("{}Preparing SSH access…", ui::emoji::icon_spaced("ssh")),
                 &ssh_desc,
                 if ctx.data.config.tunnels_enabled() && !direct {
                     "about 10\u{2013}35 seconds (longer the first time, while OpenSSH installs and the tunnel opens)"
@@ -890,9 +912,12 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F310} Starting SSHX web terminal\u{2026}",
                 &format!(
-                    "Opening a live browser terminal in **{}**. The \u{1F510} link is sent to your DMs only.",
+                    "{}Starting SSHX web terminal…",
+                    ui::emoji::icon_spaced("sshx")
+                ),
+                &format!(
+                    "Opening a live browser terminal in **{}**. The link is sent to your DMs only.",
                     vps_row.name
                 ),
                 "about 5\u{2013}15 seconds",
@@ -1094,9 +1119,12 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 )
             };
             let busy_title = if direct {
-                "\u{1F517} Opening direct tunnel\u{2026}"
+                &format!("{}Opening direct tunnel…", ui::emoji::icon_spaced("tunnel"))
             } else {
-                "\u{1F517} Connecting Pinggy tunnel\u{2026}"
+                &format!(
+                    "{}Connecting Pinggy tunnel…",
+                    ui::emoji::icon_spaced("tunnel")
+                )
             };
             ctx.begin_public(ui::busy(
                 "manage",
@@ -1218,7 +1246,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             let card = ui::Card::new()
                 .embed(|_e| {
                     ui::card::base_embed(
-                        "\u{1F50C} Ports",
+                        format!("{}Ports", ui::emoji::icon_spaced("ports")),
                         desc.as_str(),
                         ui::tokens::INFO,
                         "manage",
@@ -1232,7 +1260,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F4CA} Loading status\u{2026}",
+                &format!("{}Loading status…", ui::emoji::icon_spaced("status")),
                 &format!("Fetching live metrics for **{}**.", vps_row.name),
                 "a few seconds",
             ))
@@ -1247,33 +1275,62 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 None => "Never expires".into(),
             };
             let score = live.health_score();
-            let dot = ui::tokens::status_dot(&live.status);
             let label = ui::tokens::status_label(&live.status);
+            let missing_note = if missing {
+                format!("  {}missing in runtime", ui::emoji::icon_spaced("warning"))
+            } else {
+                String::new()
+            };
             let mut desc = format!(
-                "{dot} **{label}**{}\n\n\u{1F5A5}\u{FE0F} `{}` \u{2022} \u{1F464} <@{}> \u{2022} Created <t:{}:R>\n\u{1F427} **{}** (`{}`)\n\u{1F9E0} **{}**\n\u{1F310} Node **{}** \u{2022} Runtime **{}**\n\u{23F3} Expiry: {expiry}\n\u{1F50C} Open ports: **{ports}**\n\u{1F49A} Health {} **{score}/100** ({})",
-                if missing { " \u{2022} \u{26A0} missing in runtime" } else { "" },
-                live.id,
-                live.owner_id,
-                live.created_at,
-                live.os,
-                live.image,
-                specs_line(&live),
-                live.node,
-                live.runtime,
-                ui::tokens::progress_bar(f64::from(score), 8),
-                crate::vps::health::score_label(score),
+                "{sicon}**{label}**{missing_note}  \n\n\
+                 {vicon}`{id}`  •  {oicon}<@{owner}>  •  Created <t:{created}:R>\n\
+                 {sysicon}**{os}** (`{image}`)\n\
+                 {ricon}**{specs}**\n\
+                 {nicon}Node **{node}**  •  Runtime **{runtime}**\n\
+                 {eicon}Expiry: {expiry}\n\
+                 {picon}Open ports: **{ports}**\n\
+                 {hicon}Health {bar}  •  **{score}/100** ({health})",
+                sicon = ui::emoji::icon_spaced(ui::emoji::status_icon_key(&live.status)),
+                label = label,
+                missing_note = missing_note,
+                vicon = ui::emoji::icon_spaced("vm"),
+                id = live.id,
+                oicon = ui::emoji::icon_spaced("owner"),
+                owner = live.owner_id,
+                created = live.created_at,
+                sysicon = ui::emoji::icon_spaced("system"),
+                os = live.os,
+                image = live.image,
+                ricon = ui::emoji::icon_spaced("resources"),
+                specs = specs_line(&live),
+                nicon = ui::emoji::icon_spaced("node"),
+                node = live.node,
+                runtime = live.runtime,
+                eicon = ui::emoji::icon_spaced("expiry"),
+                expiry = expiry,
+                picon = ui::emoji::icon_spaced("ports"),
+                ports = ports,
+                hicon = ui::emoji::icon_spaced("health"),
+                bar = ui::tokens::progress_bar(f64::from(score), 8),
+                score = score,
+                health = crate::vps::health::score_label(score),
             );
             if missing {
-                desc.push_str(
-                    "\n\n\u{26A0} The runtime instance is missing. Press **\u{1F4BF} Reinstall** to recreate it.",
-                );
+                desc.push_str(&format!(
+                    "\n\n{}The runtime instance is missing. Press **Reinstall** to recreate it.",
+                    ui::emoji::icon_spaced("warning")
+                ));
             }
             let card = action_notice(
                 &ctx.data,
                 &actor,
                 &live,
                 ui::tokens::color_for_status(&live.status),
-                &format!("\u{1F4CA} VPS status \u{2022} {}", live.name),
+                &format!(
+                    "{}VPS status  •  {}",
+                    ui::emoji::icon_spaced("status"),
+                    live.name
+                ),
                 &desc,
                 icons,
             );
@@ -1283,7 +1340,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F49A} Loading health\u{2026}",
+                &format!("{}Loading health…", ui::emoji::icon_spaced("health")),
                 &format!("Checking **{}** and scoring its health.", vps_row.name),
                 "a few seconds",
             ))
@@ -1295,32 +1352,37 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                 60..=79 => ui::tokens::WARNING,
                 _ => ui::tokens::ERROR,
             };
-            let dot = ui::tokens::status_dot(&live.status);
+            let missing_note = if missing {
+                format!("  {}missing in runtime", ui::emoji::icon_spaced("warning"))
+            } else {
+                String::new()
+            };
             let desc = format!(
-                "\u{1F49A} **{score}/100** \u{2014} {}\n{}\n\n{}\n\n\u{1F50D} **Next steps:** `&ai-vps {}` \u{2022} `&resource-check {}` \u{2022} `&diagnostics {}` (admin)",
-                crate::vps::health::score_label(score),
-                ui::tokens::progress_bar(f64::from(score), 15),
-                usage_bars(&live),
-                live.name,
-                live.name,
-                live.name,
-            );
-            let desc = format!(
-                "{desc}\n\n{dot} **{}**{} \u{2022} {}",
-                ui::tokens::status_label(&live.status),
-                if missing {
-                    " \u{2022} \u{26A0} missing in runtime"
-                } else {
-                    ""
-                },
-                specs_line(&live)
+                "{hicon}**{score}/100**  —  {score_label}\n{bar}\n\n{usage}\n\n\
+                 {iicon}**Next steps:** `&ai-vps {name}`  •  `&resource-check {name}`  •  `&diagnostics {name}` (admin)\n\n\
+                 {sicon}**{status_label}**{missing_note}  •  {specs}",
+                hicon = ui::emoji::icon_spaced("health"),
+                score = score,
+                score_label = crate::vps::health::score_label(score),
+                bar = ui::tokens::progress_bar(f64::from(score), 15),
+                usage = usage_bars(&live),
+                iicon = ui::emoji::icon_spaced("info"),
+                name = live.name,
+                sicon = ui::emoji::icon_spaced(ui::emoji::status_icon_key(&live.status)),
+                status_label = ui::tokens::status_label(&live.status),
+                missing_note = missing_note,
+                specs = specs_line(&live),
             );
             let card = action_notice(
                 &ctx.data,
                 &actor,
                 &live,
                 color,
-                &format!("\u{1F49A} Health \u{2022} {}", live.name),
+                &format!(
+                    "{}Health  •  {}",
+                    ui::emoji::icon_spaced("health"),
+                    live.name
+                ),
                 &desc,
                 icons,
             );
@@ -1339,10 +1401,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             let card = ui::Card::new()
                 .embed(|_e| {
                     let mut embed = ui::card::base_embed(
-                        format!(
-                            "{} Confirm delete",
-                            icons.markdown("delete", "\u{1F5D1}\u{FE0F}")
-                        ),
+                        format!("{} Confirm delete", ui::emoji::icon_spaced("delete")),
                         &desc,
                         ui::tokens::ERROR,
                         "manage",
@@ -1353,8 +1412,8 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     .field(
                         "Status",
                         format!(
-                            "{} **{}**",
-                            ui::tokens::status_dot(&vps_row.status),
+                            "{}**{}**",
+                            ui::emoji::icon_spaced(ui::emoji::status_icon_key(&vps_row.status)),
                             ui::tokens::status_label(&vps_row.status)
                         ),
                         true,
@@ -1379,7 +1438,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             ctx.begin_public(ui::busy(
                 "manage",
                 &ctx.data.config.brand,
-                "\u{1F5D1}\u{FE0F} Deleting\u{2026}",
+                &format!("{}Deleting…", ui::emoji::icon_spaced("delete")),
                 &format!(
                     "Destroying **{}** and all of its data permanently.",
                     vps_row.name
@@ -1487,10 +1546,12 @@ mod tests {
         assert!(json.contains("Resources"));
         assert!(json.contains("Live usage"));
         assert!(json.contains("Health"));
-        // Buttons carry matching emojis.
-        assert!(json.contains("Start"));
-        assert!(json.contains("\u{25B6}"));
-        assert!(json.contains("\u{1F511}"));
+        // Buttons are present with their custom ids and plain-text labels; the
+        // icon itself lives in the button `emoji` field (application emoji).
+        assert!(json.contains("aur:manage:start:vps-test1234"));
+        assert!(json.contains("aur:manage:ssh:vps-test1234"));
+        assert!(json.contains("\"label\":\"Start\""));
+        assert!(json.contains("\"label\":\"SSH\""));
     }
 
     fn actor(user_id: u64, role: Role) -> Actor {

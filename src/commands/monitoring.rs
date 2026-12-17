@@ -330,12 +330,16 @@ pub async fn resource_check(ctx: Context<'_>, name: Option<String>) -> Result<()
     let mut lines = Vec::new();
     let mut breached = 0usize;
     for r in &results {
-        let icon = if r.breached { "\u{26A0}" } else { "\u{2705}" };
+        let icon = if r.breached {
+            ui::emoji::icon_spaced("warning")
+        } else {
+            ui::emoji::icon_spaced("confirm")
+        };
         if r.breached {
             breached += 1;
         }
         lines.push(format!(
-            "{icon} **{}** {} (limit {:.0}%)",
+            "{icon}**{}** {} (limit {:.0}%)",
             r.resource,
             ui::tokens::progress_bar(r.value, 10),
             r.limit
@@ -623,7 +627,7 @@ pub async fn network_test(ctx: Context<'_>, name: Option<String>) -> Result<(), 
         ui::busy(
             "monitoring",
             brand,
-            "\u{1F310} Testing connectivity\u{2026}",
+            &format!("{}Testing connectivity…", ui::emoji::icon_spaced("working")),
             &format!("Probing outbound internet access from inside **{name}**."),
             "about 5\u{2013}10 seconds",
         ),
@@ -735,7 +739,16 @@ pub async fn security_check(ctx: Context<'_>, name: Option<String>) -> Result<()
     ];
     let lines: Vec<String> = checks
         .iter()
-        .map(|(label, ok)| format!("{} {label}", if *ok { "\u{2705}" } else { "\u{274C}" }))
+        .map(|(label, ok)| {
+            format!(
+                "{}{label}",
+                if *ok {
+                    ui::emoji::icon_spaced("confirm")
+                } else {
+                    ui::emoji::icon_spaced("error")
+                }
+            )
+        })
         .collect();
     send_card(
         ctx,

@@ -156,6 +156,10 @@ async fn main() -> anyhow::Result<()> {
                 // Self-check at startup.
                 let report = auralix_vps::selfcheck::run(&data).await;
                 tracing::info!(target: "boot", "self-check: {}", report.summary());
+                // Prime the custom icon cache (application emoji) so the first
+                // card/button already renders icons.
+                auralix_vps::ui::emoji::refresh(&ctx.http).await;
+                tracing::info!(target: "boot", "icon cache primed");
                 // Presence status.
                 ctx.set_presence(
                     Some(serenity::gateway::ActivityData::playing(

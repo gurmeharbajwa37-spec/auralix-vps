@@ -16,10 +16,10 @@ pub fn secret_embed(title: &str, body: &str, brand: &str) -> serenity::CreateEmb
     let display_title = if starts_with_emoji {
         title.to_string()
     } else {
-        format!("\u{1F510} {title}")
+        format!("{}{title}", ui::emoji::icon_spaced("lock"))
     };
     let desc = format!(
-        "{body}\n\n-# \u{1F512} Auralix VPS never posts secrets in channels. Anyone with these details can access your server \u{2014} keep them private."
+        "{body}\n\n-# Auralix VPS never posts secrets in channels. Anyone with these details can access your server \u{2014} keep them private."
     );
     ui::card::base_embed(
         display_title,
@@ -81,8 +81,8 @@ pub async fn deliver_secret(ctx: Context<'_>, title: &str, body: &str) -> Result
             let card = ui::Card::new()
                 .embed(|_e| {
                     ui::card::base_embed(
-                        format!("\u{26A0}\u{FE0F} {title}"),
-                        "I could not DM you the connection details as a card.\n\nEnable **Direct messages from server members** in your privacy settings, then press **\u{2709}\u{FE0F} Retry DM**.",
+                        format!("{}{title}", ui::emoji::icon_spaced("warning")),
+                        "I could not DM you the connection details as a card.\n\nEnable **Direct messages from server members** in your privacy settings, then press **Retry DM**.",
                         ui::tokens::WARNING,
                         "access",
                         &data.config.brand,

@@ -303,9 +303,9 @@ pub async fn handle_os(ctx: &InteractionCtx, token: &str) -> AResult<()> {
     ctx.begin_public(ui::busy(
         "create",
         &ctx.data.config.brand,
-        "\u{1F680} Deploying your VPS\u{2026}",
+        &format!("{}Deploying your VPS…", ui::emoji::icon_spaced("container")),
         &format!(
-            "Creating **{}** ({}) on node **{}** \u{2014} {}. Progress updates here as each stage finishes, and the \u{1F510} login details arrive by DM when it is ready.",
+            "Creating **{}** ({}) on node **{}** \u{2014} {}. Progress updates here as each stage finishes, and the login details arrive by DM when it is ready.",
             flow.name,
             flow.image.as_deref().unwrap_or("selected image"),
             flow.node.as_deref().unwrap_or("local"),
@@ -446,7 +446,11 @@ async fn run_deploy(
     flow: CreateFlow,
 ) {
     let brand = data.config.brand.clone();
-    let title = format!("\u{1F680} Deploying {}", flow.name);
+    let title = format!(
+        "{}Deploying {}",
+        ui::emoji::icon_spaced("container"),
+        flow.name
+    );
 
     // Persist the job first so `&deploy-status` can track it.
     let job_id = match jobs::enqueue(

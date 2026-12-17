@@ -100,8 +100,8 @@ pub fn vps_action_rows(vps_id: &str, icons: Icons) -> Vec<serenity::CreateAction
                     "Refresh",
                 )
                 .style(serenity::ButtonStyle::Secondary),
-            serenity::CreateButton::new("aur:help:cmd:vpsinfo")
-                .label("\u{2753} Help")
+            icons
+                .button("aur:help:cmd:vpsinfo", "help", "\u{2753}", "Help")
                 .style(serenity::ButtonStyle::Secondary),
         ]),
     ]
@@ -121,8 +121,8 @@ pub fn dashboard_row(icons: Icons) -> serenity::CreateActionRow {
                 "Stop auto-refresh",
             )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new("aur:help:cmd:dashboard")
-            .label("\u{2753} Help")
+        icons
+            .button("aur:help:cmd:dashboard", "help", "\u{2753}", "Help")
             .style(serenity::ButtonStyle::Secondary),
     ])
 }
@@ -146,8 +146,8 @@ pub fn retry_dm_row(job_token: &str, icons: Icons) -> serenity::CreateActionRow 
                 "Dismiss",
             )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new("aur:help:home:0")
-            .label("\u{2753} Help")
+        icons
+            .button("aur:help:home:0", "help", "\u{2753}", "Help")
             .style(serenity::ButtonStyle::Secondary),
     ])
 }
@@ -266,15 +266,20 @@ pub fn create_nav_row(token: &str, can_go_back: bool, icons: Icons) -> serenity:
             )
             .style(serenity::ButtonStyle::Secondary)
     } else {
-        serenity::CreateButton::new(format!("aur:create:back-disabled:{token}"))
-            .label("\u{25C0} Back")
+        icons
+            .button(
+                format!("aur:create:back-disabled:{token}"),
+                "back",
+                "\u{25C0}",
+                "Back",
+            )
             .style(serenity::ButtonStyle::Secondary)
             .disabled(true)
     };
-    let help = serenity::CreateButton::new("aur:help:cmd:create")
-        .label("\u{2753} Help")
+    let help = icons
+        .button("aur:help:cmd:create", "help", "\u{2753}", "Help")
         .style(serenity::ButtonStyle::Secondary);
-    serenity::CreateActionRow::Buttons(vec![back, help, create_cancel_button(token, Icons::none())])
+    serenity::CreateActionRow::Buttons(vec![back, help, create_cancel_button(token, icons)])
 }
 
 /// Action rows for the `&manage` panel. Every row has exactly three buttons so
@@ -394,8 +399,8 @@ pub fn manage_action_rows(
         );
     } else {
         info_buttons.push(
-            serenity::CreateButton::new("aur:help:cmd:manage")
-                .label("\u{2753} Help")
+            icons
+                .button("aur:help:cmd:manage", "help", "\u{2753}", "Help")
                 .style(serenity::ButtonStyle::Secondary),
         );
     }
@@ -472,11 +477,16 @@ pub fn manage_reinstall_confirm_rows(vps_id: &str, icons: Icons) -> Vec<serenity
                 "Confirm reinstall",
             )
             .style(serenity::ButtonStyle::Danger),
-        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("\u{2716}\u{FE0F} Deny")
+        icons
+            .button(
+                format!("aur:manage:refresh:{vps_id}"),
+                "cancel",
+                "\u{2716}\u{FE0F}",
+                "Deny",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new("aur:help:cmd:manage")
-            .label("\u{2753} Help")
+        icons
+            .button("aur:help:cmd:manage", "help", "\u{2753}", "Help")
             .style(serenity::ButtonStyle::Secondary),
     ])]
 }
@@ -519,11 +529,16 @@ pub fn manage_delete_confirm_rows(vps_id: &str, icons: Icons) -> Vec<serenity::C
                 "Confirm delete",
             )
             .style(serenity::ButtonStyle::Danger),
-        serenity::CreateButton::new(format!("aur:manage:refresh:{vps_id}"))
-            .label("\u{2716}\u{FE0F} Cancel")
+        icons
+            .button(
+                format!("aur:manage:refresh:{vps_id}"),
+                "cancel",
+                "\u{2716}\u{FE0F}",
+                "Cancel",
+            )
             .style(serenity::ButtonStyle::Secondary),
-        serenity::CreateButton::new("aur:help:cmd:delete-vps")
-            .label("\u{2753} Help")
+        icons
+            .button("aur:help:cmd:delete-vps", "help", "\u{2753}", "Help")
             .style(serenity::ButtonStyle::Secondary),
     ])]
 }
@@ -727,17 +742,16 @@ mod tests {
         assert_eq!(user_rows.len(), 4);
         assert_eq!(admin_rows.len(), 4);
         // Every button row carries exactly three buttons so Discord renders
-        // the same width on every card, without "Rest…"/"Delet…" squeezing.
+        // the same width on every card. Icons live in the button `emoji` field
+        // (not the label), so labels are pure text and must never be truncated
+        // with an ellipsis.
         for rows in [&user_rows, &admin_rows] {
             assert_three_button_rows(rows);
             let value: serde_json::Value = serde_json::to_value(rows).expect("json");
             for row in value.as_array().expect("rows") {
                 for comp in row["components"].as_array().expect("components") {
                     let label = comp["label"].as_str().expect("label");
-                    assert!(
-                        label.chars().count() >= 4,
-                        "label unexpectedly short: {label}"
-                    );
+                    assert!(!label.contains('\u{2026}'), "label was truncated: {label}");
                 }
             }
         }
@@ -752,8 +766,8 @@ mod tests {
         assert!(user_json.contains("aur:manage:health:vps-abc"));
         assert!(!user_json.contains("aur:manage:delete:"));
         assert!(admin_json.contains("aur:manage:delete:vps-abc"));
-        // Full labels are emitted verbatim for the delete button.
-        assert!(admin_json.contains("\"label\":\"\u{1F5D1}\u{FE0F} Delete VPS\""));
+        // The delete button label is emitted verbatim (icon lives in `emoji`).
+        assert!(admin_json.contains("\"label\":\"Delete VPS\""));
     }
 
     #[test]

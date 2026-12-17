@@ -314,9 +314,9 @@ pub async fn invite_rewards(ctx: Context<'_>) -> Result<(), Error> {
                 r.role_id,
                 r.invites_needed,
                 if r.enabled != 0 {
-                    "\u{2705}"
+                    ui::emoji::icon("confirm")
                 } else {
-                    "\u{23F8}"
+                    ui::emoji::icon("cancel")
                 }
             )
         })

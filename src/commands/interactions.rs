@@ -274,7 +274,7 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
 
     // Make sure this guild's custom button emoji are cached before any card
     // is rebuilt in response to the interaction.
-    ui::emoji::ensure(&ctx.serenity.http, ctx.interaction.guild_id).await;
+    ui::emoji::ensure(&ctx.serenity.http).await;
 
     match scope {
         "pg" => pagination(&ctx, &parts).await,
@@ -344,32 +344,32 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
     let vps_name = parts.get(3).copied().unwrap_or_default();
     let (busy_title, busy_desc, busy_estimate) = match action {
         "start" => (
-            "\u{25B6}\u{FE0F} Starting\u{2026}",
+            format!("{}Starting…", ui::emoji::icon_spaced("start")),
             "Powering on and waiting for the instance to report running.",
             "about 5\u{2013}20 seconds",
         ),
         "stop" => (
-            "\u{23F9}\u{FE0F} Stopping\u{2026}",
+            format!("{}Stopping…", ui::emoji::icon_spaced("stop")),
             "Shutting down gracefully and waiting for the instance to stop.",
             "about 5\u{2013}20 seconds",
         ),
         "restart" => (
-            "\u{1F501} Restarting\u{2026}",
+            format!("{}Restarting…", ui::emoji::icon_spaced("restart")),
             "Restarting the instance and waiting for it to come back.",
             "about 5\u{2013}20 seconds",
         ),
         "manage" => (
-            "\u{1F5A5}\u{FE0F} Opening manage panel\u{2026}",
+            format!("{}Opening manage panel…", ui::emoji::icon_spaced("manage")),
             "Loading live status and metrics.",
             "a few seconds",
         ),
         "refresh" => (
-            "\u{1F504} Refreshing\u{2026}",
+            format!("{}Refreshing…", ui::emoji::icon_spaced("refresh")),
             "Fetching fresh status and live metrics.",
             "a few seconds",
         ),
         _ => (
-            "\u{23F3} Working\u{2026}",
+            format!("{}Working…", ui::emoji::icon_spaced("working")),
             "Processing your request.",
             "a few seconds",
         ),
@@ -380,7 +380,7 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
     let busy_card = ui::busy(
         "vps",
         &ctx.data.config.brand,
-        busy_title,
+        &busy_title,
         &format!("**{vps_name}** \u{2014} {busy_desc}"),
         busy_estimate,
     );
@@ -546,19 +546,19 @@ async fn dashboard_controls(ctx: &InteractionCtx, parts: &[&str]) -> crate::erro
     }
     let (busy_title, busy_desc) = if action == "stop" {
         (
-            "\u{23F9}\u{FE0F} Stopping auto-refresh\u{2026}",
+            format!("{}Stopping auto-refresh…", ui::emoji::icon_spaced("stop")),
             "Disabling the dashboard auto-refresh.",
         )
     } else {
         (
-            "\u{1F504} Refreshing dashboard\u{2026}",
+            format!("{}Refreshing dashboard…", ui::emoji::icon_spaced("refresh")),
             "Rebuilding the fleet snapshot.",
         )
     };
     ctx.begin_public(ui::busy(
         "monitoring",
         &ctx.data.config.brand,
-        busy_title,
+        &busy_title,
         busy_desc,
         "a few seconds",
     ))
@@ -632,8 +632,11 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
     {
         Ok(_) => {
             let _ = crate::commands::dm::clear_parked(&ctx.data, token).await;
-            ctx.refuse("\u{2705} Sent! Check your direct messages.")
-                .await;
+            ctx.refuse(&format!(
+                "{} Sent! Check your direct messages.",
+                ui::emoji::icon("confirm")
+            ))
+            .await;
         }
         Err(_) => {
             ctx.refuse(
@@ -650,17 +653,17 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
     let arg = parts.get(3).copied().unwrap_or_default();
     let (busy_title, busy_desc, busy_estimate) = match action {
         "delete-vps" => (
-            "\u{1F5D1}\u{FE0F} Deleting\u{2026}",
+            format!("{}Deleting…", ui::emoji::icon_spaced("delete")),
             format!("Destroying **{arg}** and all of its data permanently."),
             "about 5\u{2013}20 seconds",
         ),
         "purge-inactive" => (
-            "\u{1F9F9} Purging expired VPS\u{2026}",
+            format!("{}Purging expired VPS…", ui::emoji::icon_spaced("delete")),
             "Destroying every expired instance and its data.".to_string(),
             "about 10\u{2013}30 seconds per VPS",
         ),
         _ => (
-            "\u{2699}\u{FE0F} Running confirmation\u{2026}",
+            format!("{}Running confirmation…", ui::emoji::icon_spaced("confirm")),
             "Applying the confirmed action.".to_string(),
             "a few seconds",
         ),
@@ -668,7 +671,7 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
     ctx.begin_public(ui::busy(
         "vps",
         &ctx.data.config.brand,
-        busy_title,
+        &busy_title,
         &busy_desc,
         busy_estimate,
     ))

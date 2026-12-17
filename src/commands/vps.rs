@@ -190,23 +190,23 @@ async fn run_lifecycle(
     let actor = super::actor_for(data, ctx.author().id.get()).await;
     let (busy_title, busy_desc) = match action {
         vps::LifecycleAction::Start => (
-            "\u{25B6}\u{FE0F} Starting\u{2026}",
+            format!("{}Starting…", ui::emoji::icon_spaced("start")),
             "Powering on and waiting for the instance to report running.",
         ),
         vps::LifecycleAction::Stop { .. } => (
-            "\u{23F9}\u{FE0F} Stopping\u{2026}",
+            format!("{}Stopping…", ui::emoji::icon_spaced("stop")),
             "Shutting down gracefully and waiting for the instance to stop.",
         ),
         vps::LifecycleAction::Restart => (
-            "\u{1F501} Restarting\u{2026}",
+            format!("{}Restarting…", ui::emoji::icon_spaced("restart")),
             "Restarting the instance and waiting for it to come back.",
         ),
         vps::LifecycleAction::Suspend => (
-            "\u{26D4} Suspending\u{2026}",
+            format!("{}Suspending…", ui::emoji::icon_spaced("suspended")),
             "Freezing the instance until an admin resumes it.",
         ),
         vps::LifecycleAction::Unsuspend => (
-            "\u{25B6}\u{FE0F} Resuming\u{2026}",
+            format!("{}Resuming…", ui::emoji::icon_spaced("start")),
             "Unfreezing the instance.",
         ),
     };
@@ -215,7 +215,7 @@ async fn run_lifecycle(
         ui::busy(
             "vps",
             brand,
-            busy_title,
+            &busy_title,
             &format!("**{name}** \u{2014} {busy_desc}"),
             "about 5\u{2013}20 seconds",
         ),
@@ -384,7 +384,7 @@ pub async fn resize_vps(
         ui::busy(
             "vps",
             brand,
-            "\u{1F9E0} Resizing\u{2026}",
+            &format!("{}Resizing…", ui::emoji::icon_spaced("resources")),
             &format!("Applying the new CPU / RAM / disk limits to **{name}**."),
             "about 5\u{2013}20 seconds",
         ),
@@ -460,7 +460,7 @@ pub async fn clone_vps(
         ui::busy(
             "vps",
             brand,
-            "\u{1F9EC} Cloning\u{2026}",
+            &format!("{}Cloning…", ui::emoji::icon_spaced("container")),
             &format!("Copying **{name}** into **{new_name}** \u{2014} disk copy included."),
             "about 30 seconds to a few minutes, depending on disk size",
         ),
@@ -533,7 +533,7 @@ pub async fn backup_vps(
         ui::busy(
             "vps",
             brand,
-            "\u{1F4BE} Backing up\u{2026}",
+            &format!("{}Backing up…", ui::emoji::icon_spaced("manage")),
             &format!("Exporting a consistent archive of **{name}**."),
             "about 30 seconds to a few minutes, depending on disk size",
         ),
@@ -590,7 +590,7 @@ pub async fn restore_vps(
         ui::busy(
             "vps",
             brand,
-            "\u{267B}\u{FE0F} Restoring\u{2026}",
+            &format!("{}Restoring…", ui::emoji::icon_spaced("reinstall")),
             &format!("Importing the archive into **{new_name}**."),
             "about 30 seconds to a few minutes, depending on archive size",
         ),
@@ -846,8 +846,8 @@ pub async fn lxc_list(ctx: Context<'_>) -> Result<(), Error> {
                 .iter()
                 .map(|i| {
                     format!(
-                        "{} **{}** \u{2022} {}",
-                        ui::tokens::icon_for_status(&i.status),
+                        "{}**{}** \u{2022} {}",
+                        ui::emoji::icon_spaced(ui::emoji::status_icon_key(&i.status)),
                         i.name,
                         i.status
                     )
@@ -918,8 +918,8 @@ pub async fn lxc_instance_find(ctx: Context<'_>, term: Option<String>) -> Result
                 .filter(|i| i.name.contains(&needle))
                 .map(|i| {
                     format!(
-                        "{} **{}** \u{2022} {}",
-                        ui::tokens::icon_for_status(&i.status),
+                        "{}**{}** \u{2022} {}",
+                        ui::emoji::icon_spaced(ui::emoji::status_icon_key(&i.status)),
                         i.name,
                         i.status
                     )

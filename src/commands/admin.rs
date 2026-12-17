@@ -733,7 +733,7 @@ pub async fn dm_mass(ctx: Context<'_>) -> Result<(), Error> {
             .direct_message(
                 ctx.http(),
                 serenity::CreateMessage::new().embed(ui::card::base_embed(
-                    "\u{1F4E2} Announcement",
+                    format!("{}Announcement", ui::emoji::icon_spaced("info")),
                     text.as_str(),
                     ui::tokens::INFO,
                     "broadcast",

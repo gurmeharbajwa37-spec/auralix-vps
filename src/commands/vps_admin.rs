@@ -329,7 +329,7 @@ pub async fn suspend_vps(
                 ui::busy(
                     "vps",
                     brand,
-                    "\u{26D4} Suspending\u{2026}",
+                    &format!("{}Suspending…", ui::emoji::icon_spaced("suspended")),
                     &format!("Stopping **{name}** and marking it suspended."),
                     "about 5\u{2013}20 seconds",
                 ),
@@ -408,7 +408,7 @@ pub async fn unsuspend_vps(ctx: Context<'_>, name: Option<String>) -> Result<(),
                 ui::busy(
                     "vps",
                     brand,
-                    "\u{25B6}\u{FE0F} Resuming\u{2026}",
+                    &format!("{}Resuming…", ui::emoji::icon_spaced("start")),
                     &format!("Clearing the suspension on **{name}** and starting it."),
                     "about 5\u{2013}20 seconds",
                 ),
@@ -551,7 +551,7 @@ pub async fn stop_vps_all(ctx: Context<'_>, confirm: Option<String>) -> Result<(
         ui::busy(
             "vps",
             brand,
-            "\u{23F9}\u{FE0F} Stopping fleet\u{2026}",
+            &format!("{}Stopping fleet…", ui::emoji::icon_spaced("stop")),
             &format!("Stopping all {running} running VPS fleet-wide."),
             "about 5\u{2013}20 seconds per VPS",
         ),
@@ -643,7 +643,7 @@ pub async fn purge_inactive(ctx: Context<'_>, confirm: Option<String>) -> Result
         ui::busy(
             "vps",
             brand,
-            "\u{1F9F9} Purging expired VPS\u{2026}",
+            &format!("{}Purging expired VPS…", ui::emoji::icon_spaced("delete")),
             &format!("Destroying {purge_count} expired VPS and all of their data."),
             "about 5\u{2013}20 seconds per VPS",
         ),
@@ -707,7 +707,7 @@ pub async fn cleanup_safe(ctx: Context<'_>) -> Result<(), Error> {
         ui::busy(
             "vps",
             brand,
-            "\u{1F9F9} Cleanup scan\u{2026}",
+            &format!("{}Cleanup scan…", ui::emoji::icon_spaced("working")),
             "Listing runtime instances and removing orphaned `auralix-*` ones with no database row.",
             "about 10\u{2013}30 seconds",
         ),

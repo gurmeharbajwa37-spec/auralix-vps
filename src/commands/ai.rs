@@ -35,12 +35,12 @@ fn findings_card(findings: &[ai::Finding], title: &str, brand: &str) -> ui::Card
         .take(12)
         .map(|f| {
             let icon = match f.severity.as_str() {
-                "critical" => "\u{1F6A8}",
-                "warning" => "\u{26A0}",
-                _ => "\u{2139}",
+                "critical" => ui::emoji::icon_spaced("error"),
+                "warning" => ui::emoji::icon_spaced("warning"),
+                _ => ui::emoji::icon_spaced("info"),
             };
             format!(
-                "{icon} **{}** \u{2022} {}\n\u{21B3} {}",
+                "{icon}**{}** \u{2022} {}\n\u{2022} {}",
                 f.vps, f.message, f.suggestion
             )
         })
@@ -130,7 +130,7 @@ pub async fn ai_fix(ctx: Context<'_>, name: Option<String>) -> Result<(), Error>
         ui::busy(
             "ai",
             brand,
-            "\u{1F916} Diagnosing\u{2026}",
+            &format!("{}Diagnosing…", ui::emoji::icon_spaced("working")),
             &format!("Reading live metrics for **{name}** and applying any safe automatic fixes."),
             "about 5\u{2013}20 seconds (plus startup time if a fix starts the VPS)",
         ),
@@ -327,7 +327,7 @@ pub async fn ai_fleet(ctx: Context<'_>) -> Result<(), Error> {
         ui::busy(
             "ai",
             brand,
-            "\u{1F916} Auditing fleet\u{2026}",
+            &format!("{}Auditing fleet…", ui::emoji::icon_spaced("working")),
             &format!("Reading live metrics for all {fleet_count} VPS and scoring fleet health."),
             "about 1 second per VPS",
         ),

@@ -113,7 +113,7 @@ pub async fn check_permission(
     permission: crate::security::rbac::Permission,
 ) -> Result<bool, Error> {
     // Prime this guild's custom button emoji before any card is built.
-    crate::ui::emoji::ensure(ctx.http(), ctx.guild_id()).await;
+    crate::ui::emoji::ensure(ctx.http()).await;
     let user_id = ctx.author().id.get();
     // Rate limit: per-user global bucket (burst 8 / 30s) — cheap and central.
     if let Some(wait) =

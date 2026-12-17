@@ -120,7 +120,7 @@ pub async fn ping(ctx: Context<'_>) -> Result<(), Error> {
             ui::busy(
                 "ping",
                 &ctx.data().config.brand,
-                "\u{1F3D3} Measuring latency\u{2026}",
+                &format!("{}Measuring latency…", ui::emoji::icon_spaced("usage")),
                 "Sending a round-trip test to Discord.",
                 "a few seconds",
             )
@@ -326,11 +326,11 @@ pub async fn self_check(ctx: Context<'_>) -> Result<(), Error> {
         .iter()
         .map(|c| {
             let icon = match c.status.as_str() {
-                "ok" => "\u{2705}",
-                "warn" => "\u{26A0}\u{FE0F}",
-                _ => "\u{274C}",
+                "ok" => ui::emoji::icon_spaced("confirm"),
+                "warn" => ui::emoji::icon_spaced("warning"),
+                _ => ui::emoji::icon_spaced("error"),
             };
-            format!("{icon} **{}** \u{2014} {}", c.name, c.detail)
+            format!("{icon}**{}** \u{2014} {}", c.name, c.detail)
         })
         .collect::<Vec<_>>()
         .join("\n");

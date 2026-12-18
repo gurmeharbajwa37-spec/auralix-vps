@@ -30,8 +30,33 @@ pub fn secret_embed(title: &str, body: &str, brand: &str) -> serenity::CreateEmb
     )
 }
 
+/// How long a parked secret DM remains retryable before it is purged (24 hours).
+pub const PARKED_DM_TTL_SECS: i64 = 24 * 3600;
+
+/// Parked secret payload metadata loaded for retry delivery.
+#[derive(Debug, Clone)]
+pub struct ParkedDm {
+    /// Legacy combined payload.
+    pub payload: String,
+    /// Structured embed title, when present.
+    pub title: Option<String>,
+    /// Structured embed body, when present.
+    pub body: Option<String>,
+    /// Intended recipient.
+    pub target: Option<u64>,
+}
+
+/// Whether a parked DM deadline has passed.
+pub fn parked_expired(expires_at: i64, now: i64) -> bool {
+    expires_at <= now
+}
+
+fn expires_key(token: &str) -> String {
+    format!("dm-expires:{token}")
+}
+
 /// Park a secret payload for the Retry DM button: legacy combined payload
-/// plus structured title/body keys (and target user when known).
+/// plus structured title/body/expiry keys (and target user when known).
 async fn park_payload(
     data: &crate::commands::Data,
     token: &str,
@@ -40,6 +65,7 @@ async fn park_payload(
     target: Option<u64>,
 ) -> Result<()> {
     let payload = format!("{title}\n\n{body}\n\n(Auralix VPS never posts secrets in channels.)");
+    let expires_at = chrono::Utc::now().timestamp() + PARKED_DM_TTL_SECS;
     data.db
         .kv_set(&format!("dm-pending:{token}"), &payload)
         .await?;
@@ -50,6 +76,9 @@ async fn park_payload(
             .kv_set(&format!("dm-target:{token}"), &target.to_string())
             .await?;
     }
+    data.db
+        .kv_set(&expires_key(token), &expires_at.to_string())
+        .await?;
     Ok(())
 }
 
@@ -128,17 +157,93 @@ pub async fn dm_or_park(
     }
 }
 
-/// Parked DM payload lookup (used by the retry button handler).
-pub async fn parked(ctx_data: &crate::commands::Data, token: &str) -> Result<Option<String>> {
-    ctx_data.db.kv_get(&format!("dm-pending:{token}")).await
+/// Load a live parked DM payload. Expired or legacy (no-expiry) entries are
+/// cleared and treated as missing.
+pub async fn load_parked(
+    ctx_data: &crate::commands::Data,
+    token: &str,
+) -> Result<Option<ParkedDm>> {
+    let Some(raw) = ctx_data.db.kv_get(&expires_key(token)).await? else {
+        if ctx_data
+            .db
+            .kv_get(&format!("dm-pending:{token}"))
+            .await?
+            .is_some()
+        {
+            let _ = clear_parked(ctx_data, token).await;
+        }
+        return Ok(None);
+    };
+    let expires_at = raw.parse::<i64>().unwrap_or(0);
+    if parked_expired(expires_at, chrono::Utc::now().timestamp()) {
+        let _ = clear_parked(ctx_data, token).await;
+        return Ok(None);
+    }
+    let Some(payload) = ctx_data.db.kv_get(&format!("dm-pending:{token}")).await? else {
+        let _ = clear_parked(ctx_data, token).await;
+        return Ok(None);
+    };
+    let title = ctx_data.db.kv_get(&format!("dm-title:{token}")).await?;
+    let body = ctx_data.db.kv_get(&format!("dm-body:{token}")).await?;
+    let target = ctx_data
+        .db
+        .kv_get(&format!("dm-target:{token}"))
+        .await?
+        .and_then(|raw| raw.parse::<u64>().ok());
+    Ok(Some(ParkedDm {
+        payload,
+        title,
+        body,
+        target,
+    }))
 }
 
-/// Drop a parked payload after successful delivery.
+/// Parked DM payload lookup (used by the retry button handler).
+pub async fn parked(ctx_data: &crate::commands::Data, token: &str) -> Result<Option<String>> {
+    Ok(load_parked(ctx_data, token).await?.map(|p| p.payload))
+}
+
+/// Drop a parked payload after successful delivery or expiry.
 pub async fn clear_parked(ctx_data: &crate::commands::Data, token: &str) -> Result<()> {
     ctx_data.db.kv_clear(&format!("dm-pending:{token}")).await?;
     ctx_data.db.kv_clear(&format!("dm-title:{token}")).await?;
     ctx_data.db.kv_clear(&format!("dm-body:{token}")).await?;
-    ctx_data.db.kv_clear(&format!("dm-target:{token}")).await
+    ctx_data.db.kv_clear(&format!("dm-target:{token}")).await?;
+    ctx_data.db.kv_clear(&expires_key(token)).await
+}
+
+/// Background sweep: delete expired parked DMs and legacy payloads that have
+/// no expiry key. Returns the number of entries removed.
+pub async fn sweep_expired_parked(ctx_data: &crate::commands::Data) -> Result<usize> {
+    let now = chrono::Utc::now().timestamp();
+    let mut removed = 0usize;
+    let expiring: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM keyvals WHERE key LIKE 'dm-expires:%'")
+            .fetch_all(ctx_data.db.pool())
+            .await?;
+    for (key, raw) in expiring {
+        let expires_at = raw.parse::<i64>().unwrap_or(0);
+        if parked_expired(expires_at, now) {
+            if let Some(token) = key.strip_prefix("dm-expires:") {
+                clear_parked(ctx_data, token).await?;
+                removed += 1;
+            }
+        }
+    }
+    // Remove legacy/orphaned payloads that have no live expiry marker.
+    let pending: Vec<(String,)> =
+        sqlx::query_as("SELECT key FROM keyvals WHERE key LIKE 'dm-pending:%'")
+            .fetch_all(ctx_data.db.pool())
+            .await?;
+    for (key,) in pending {
+        if let Some(token) = key.strip_prefix("dm-pending:") {
+            if ctx_data.db.kv_get(&expires_key(token)).await?.is_none() {
+                clear_parked(ctx_data, token).await?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Compose the DM body for a public tunnel endpoint. For SSH (guest port 22
@@ -287,13 +392,117 @@ mod tests {
             card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
         };
         let token = secrets::generate_token(16).unwrap();
-        data.db
-            .kv_set(&format!("dm-pending:{token}"), "secret-body")
+        park_payload(&data, &token, "SSH access", "secret-body", Some(42))
             .await
             .unwrap();
-        let parked_payload = parked(&data, &token).await.unwrap();
-        assert_eq!(parked_payload.as_deref(), Some("secret-body"));
+        let parked_payload = parked(&data, &token).await.unwrap().unwrap();
+        assert!(parked_payload.contains("secret-body"));
+        let loaded = load_parked(&data, &token).await.unwrap().unwrap();
+        assert_eq!(loaded.target, Some(42));
+        assert_eq!(loaded.title.as_deref(), Some("SSH access"));
         clear_parked(&data, &token).await.unwrap();
         assert!(parked(&data, &token).await.unwrap().is_none());
+        assert!(data
+            .db
+            .kv_get(&format!("dm-expires:{token}"))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn parked_payload_expires_and_legacy_is_purged() {
+        std::env::set_var("DISCORD_TOKEN", "test-token-1234567890");
+        let cfg = std::sync::Arc::new(crate::config::Config::from_env().unwrap());
+        let db = crate::db::Db::connect_in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        let data = crate::commands::Data {
+            config: cfg,
+            db,
+            runtimes: std::sync::Arc::new(crate::runtime::RuntimeRegistry::new()),
+            redactor: std::sync::Arc::new(crate::security::redaction::Redactor::new()),
+            started_at: Utc::now(),
+            prefixes: std::sync::Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
+        };
+        let expired = "expired-token";
+        park_payload(&data, expired, "SSH access", "old-secret", Some(7))
+            .await
+            .unwrap();
+        data.db
+            .kv_set(
+                &format!("dm-expires:{expired}"),
+                &(Utc::now().timestamp() - 1).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(parked(&data, expired).await.unwrap().is_none());
+        assert!(data
+            .db
+            .kv_get(&format!("dm-pending:{expired}"))
+            .await
+            .unwrap()
+            .is_none());
+
+        // Legacy parked payload without an expiry key is never served again.
+        let legacy = "legacy-token";
+        data.db
+            .kv_set(&format!("dm-pending:{legacy}"), "legacy-secret")
+            .await
+            .unwrap();
+        assert!(parked(&data, legacy).await.unwrap().is_none());
+        assert!(data
+            .db
+            .kv_get(&format!("dm-pending:{legacy}"))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn sweep_removes_expired_and_legacy_entries() {
+        std::env::set_var("DISCORD_TOKEN", "test-token-1234567890");
+        let cfg = std::sync::Arc::new(crate::config::Config::from_env().unwrap());
+        let db = crate::db::Db::connect_in_memory().await.unwrap();
+        db.migrate().await.unwrap();
+        let data = crate::commands::Data {
+            config: cfg,
+            db,
+            runtimes: std::sync::Arc::new(crate::runtime::RuntimeRegistry::new()),
+            redactor: std::sync::Arc::new(crate::security::redaction::Redactor::new()),
+            started_at: Utc::now(),
+            prefixes: std::sync::Arc::new(parking_lot::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            card_authors: std::sync::Arc::new(dashmap::DashMap::new()),
+        };
+        park_payload(&data, "live-token", "Live", "keep-me", Some(1))
+            .await
+            .unwrap();
+        park_payload(&data, "dead-token", "Dead", "drop-me", Some(2))
+            .await
+            .unwrap();
+        data.db
+            .kv_set(
+                "dm-expires:dead-token",
+                &(Utc::now().timestamp() - 5).to_string(),
+            )
+            .await
+            .unwrap();
+        data.db
+            .kv_set("dm-pending:orphan-token", "legacy")
+            .await
+            .unwrap();
+        let removed = sweep_expired_parked(&data).await.unwrap();
+        assert_eq!(removed, 2);
+        assert!(parked(&data, "live-token").await.unwrap().is_some());
+        assert!(data
+            .db
+            .kv_get("dm-pending:orphan-token")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

@@ -33,6 +33,16 @@ async fn load_vps(
     vps::get_owned_or_admin(&data.db, name, &actor).await
 }
 
+/// Load a VPS for login/access commands (owner, admin, or whitelisted user).
+async fn load_accessible_vps(
+    ctx: &Context<'_>,
+    name: &str,
+) -> Result<crate::vps::models::Vps, crate::errors::AuralixError> {
+    let data = ctx.data();
+    let actor = super::actor_for(data, ctx.author().id.get()).await;
+    vps::get_accessible_or_admin(&data.db, name, &actor).await
+}
+
 /// SSH connection details (delivered by DM).
 #[poise::command(prefix_command, rename = "ssh")]
 pub async fn ssh_cmd(
@@ -48,7 +58,7 @@ pub async fn ssh_cmd(
         send_card(ctx, usage_card(ctx, "ssh").await).await?;
         return Ok(());
     };
-    match load_vps(&ctx, &name).await {
+    match load_accessible_vps(&ctx, &name).await {
         Ok(row) => {
             // Reachable SSH: with tunnels enabled (direct public-IP mode or
             // the Pinggy fallback) allocate/reuse the host→guest 22 forward,
@@ -402,7 +412,7 @@ pub async fn ssh_status(ctx: Context<'_>, name: Option<String>) -> Result<(), Er
         send_card(ctx, usage_card(ctx, "ssh-status").await).await?;
         return Ok(());
     };
-    match load_vps(&ctx, &name).await {
+    match load_accessible_vps(&ctx, &name).await {
         Ok(row) => {
             let port = ssh::ssh_port(&row);
             let keys = ssh::list_keys(data.db.pool(), &row.id).await?;
@@ -442,7 +452,7 @@ pub async fn password_cmd(ctx: Context<'_>, name: Option<String>) -> Result<(), 
         send_card(ctx, usage_card(ctx, "password").await).await?;
         return Ok(());
     };
-    match load_vps(&ctx, &name).await {
+    match load_accessible_vps(&ctx, &name).await {
         Ok(row) => {
             let pw =
                 password::ensure_password(data.db.pool(), &data.redactor, &row.id, "root").await?;
@@ -613,7 +623,7 @@ pub async fn ssh_keys(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
         send_card(ctx, usage_card(ctx, "ssh-keys").await).await?;
         return Ok(());
     };
-    match load_vps(&ctx, &name).await {
+    match load_accessible_vps(&ctx, &name).await {
         Ok(row) => {
             let keys = ssh::list_keys(data.db.pool(), &row.id).await?;
             let lines: Vec<String> = keys
@@ -743,7 +753,7 @@ pub async fn terminal(ctx: Context<'_>, name: Option<String>) -> Result<(), Erro
         send_card(ctx, usage_card(ctx, "terminal").await).await?;
         return Ok(());
     };
-    match load_vps(&ctx, &name).await {
+    match load_accessible_vps(&ctx, &name).await {
         Ok(row) => {
             let share = terminal::create_web_token(data.db.pool(), &row.id, 1800).await?;
             deliver_secret(
@@ -963,7 +973,7 @@ pub async fn share_terminal(
     Ok(())
 }
 
-/// Grant full VPS access to a user.
+/// Grant VPS login/access-tool permissions to a user.
 #[poise::command(prefix_command, rename = "share-user")]
 pub async fn share_user(
     ctx: Context<'_>,
@@ -1104,7 +1114,7 @@ pub async fn whitelist(
                             "access",
                             brand,
                             "Whitelisted",
-                            &format!("<@{target}> can now manage **{name}**."),
+                            &format!("<@{target}> can now use access commands on **{name}**."),
                         ),
                     )
                     .await?;
@@ -1527,7 +1537,7 @@ pub async fn tunnel_status(ctx: Context<'_>, name: Option<String>) -> Result<(),
         send_card(ctx, usage_card(ctx, "tunnel-status").await).await?;
         return Ok(());
     };
-    match load_vps(&ctx, &name).await {
+    match load_accessible_vps(&ctx, &name).await {
         Ok(row) => {
             let pinggy = crate::network::pinggy::status(
                 "ssh",

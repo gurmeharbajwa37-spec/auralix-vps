@@ -687,7 +687,7 @@ async fn run_deploy(
                 )]);
             let message = card.into_message();
             if let Ok(sent) = channel_id.send_message(&http, message).await {
-                data.card_authors.insert(sent.id.get(), flow.author_id);
+                crate::commands::remember_card_author(&data, sent.id.get(), flow.author_id);
             }
         }
         Err(_) => {}

@@ -167,8 +167,28 @@ pub async fn create_vps_on(
     Ok(vps)
 }
 
-/// Fetch a VPS enforcing ownership (admins bypass).
+/// Fetch a VPS enforcing ownership or bot-admin (strict; whitelist users do
+/// not get management rights).
 pub async fn get_owned_or_admin(
+    db: &Db,
+    name_or_id: &str,
+    actor: &crate::security::rbac::Actor,
+) -> Result<Vps> {
+    let vps = repo::get(db.pool(), name_or_id)
+        .await?
+        .ok_or_else(|| AuralixError::not_found(format!("no VPS named '{name_or_id}'")))?;
+    if !actor.can_admin_vps(vps.owner_id) {
+        return Err(AuralixError::permission(format!(
+            "'{}' belongs to another user",
+            vps.name
+        )));
+    }
+    Ok(vps)
+}
+
+/// Fetch a VPS for an access-tool action: owner, bot admin, or whitelisted.
+/// Never use this for destructive or configuration-changing operations.
+pub async fn get_accessible_or_admin(
     db: &Db,
     name_or_id: &str,
     actor: &crate::security::rbac::Actor,

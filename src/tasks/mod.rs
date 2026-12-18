@@ -24,6 +24,8 @@ pub const AUTO_SUSPEND_WINDOW_SECS: i64 = 300;
 const AUTO_SUSPEND_INTERVAL_SECS: u64 = 30;
 /// How often the purge-deadline loop checks for lapsed confirmations.
 const PURGE_DEADLINE_INTERVAL_SECS: u64 = 60;
+/// How often expired parked secret DMs are swept from keyvals.
+const PARKED_DM_SWEEP_INTERVAL_SECS: u64 = 1800;
 
 /// Spawn every background task. Each loop logs its own failures and keeps
 /// running; none of them can take the process down. `http` lets the
@@ -47,6 +49,10 @@ pub async fn spawn_all(data: Arc<Data>, http: Arc<serenity::Http>) {
         http.clone(),
         Duration::from_secs(PURGE_DEADLINE_INTERVAL_SECS),
     ));
+    tokio::spawn(parked_dm_sweeper(
+        data.clone(),
+        Duration::from_secs(PARKED_DM_SWEEP_INTERVAL_SECS),
+    ));
     if data.config.ai_enabled {
         tokio::spawn(ai_recovery_loop(
             data.clone(),
@@ -54,6 +60,21 @@ pub async fn spawn_all(data: Arc<Data>, http: Arc<serenity::Http>) {
         ));
     }
     tracing::info!(target: "tasks", "background tasks started");
+}
+
+/// Sweep expired parked secret DMs from keyvals (and legacy entries without
+/// an expiry marker).
+async fn parked_dm_sweeper(data: Arc<Data>, interval: Duration) {
+    loop {
+        match crate::commands::dm::sweep_expired_parked(&data).await {
+            Ok(n) if n > 0 => {
+                tracing::info!(target: "tasks", "purged {n} expired parked DM payload(s)")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(target: "tasks", "parked DM sweep failed: {e}"),
+        }
+        tokio::time::sleep(interval).await;
+    }
 }
 
 /// Expiration warnings and enforcement.

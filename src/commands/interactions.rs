@@ -27,10 +27,14 @@ impl InteractionCtx {
         self.interaction.user.id.get()
     }
 
+    /// The pressing user's resolved RBAC actor.
+    pub async fn actor(&self) -> crate::security::rbac::Actor {
+        crate::commands::actor_for(&self.data, self.user()).await
+    }
+
     /// Whether the user is an admin or owner.
     pub async fn is_admin(&self) -> bool {
-        let actor = crate::commands::actor_for(&self.data, self.user()).await;
-        actor.role() >= Role::Admin
+        self.actor().await.role() >= Role::Admin
     }
 
     /// Defer the interaction (acknowledges without visible response).
@@ -258,29 +262,118 @@ pub async fn handle(data: Arc<crate::commands::Data>, serenity: serenity::Contex
     }
 }
 
+/// Scopes the component router knows how to handle. Anything else is treated
+/// as expired and refused instead of falling through to a handler.
+fn is_known_scope(scope: &str) -> bool {
+    matches!(
+        scope,
+        "pg" | "vps"
+            | "help"
+            | "dash"
+            | "dm"
+            | "confirm"
+            | "cancel"
+            | "purge"
+            | "create"
+            | "manage"
+            | "os"
+    )
+}
+
+/// Pure component-router authorization decision.
+///
+/// `tracked_author` is passed as `tracked = true` only when the message id was
+/// registered in `card_authors`; untracked cards (e.g. after a bot restart)
+/// fail closed for state-changing scopes unless the presser is an admin.
+/// Scopes that do full authorization inside their handlers (`purge` owner /
+/// admin check, admin-gated `dash`, `dm` target/author/admin, public `help`)
+/// remain usable without registry state.
+pub(crate) fn route_allowed(
+    scope: &str,
+    is_admin: bool,
+    is_author: bool,
+    tracked: bool,
+    is_dm_target: bool,
+) -> bool {
+    if !is_known_scope(scope) {
+        return false;
+    }
+    match scope {
+        "help" | "purge" => true,
+        "dash" => is_admin,
+        "dm" => is_admin || is_author || is_dm_target,
+        "cancel" | "pg" | "os" => tracked && (is_author || is_admin),
+        "vps" | "confirm" | "manage" | "create" => {
+            if tracked {
+                is_author || is_admin
+            } else {
+                is_admin
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether `user_id` may operate a VPS owned by `owner_id` via component
+/// buttons (owner or bot admin).
+pub(crate) fn can_operate_vps(role: Role, user_id: u64, owner_id: u64) -> bool {
+    role >= Role::Admin || user_id == owner_id
+}
+
+/// Whether the presser may execute a confirmation-card action.
+pub(crate) fn confirm_action_authorized(
+    action: &str,
+    role: Role,
+    user_id: u64,
+    owner_id: Option<u64>,
+) -> bool {
+    match action {
+        "delete-vps" => role >= Role::Admin || owner_id == Some(user_id),
+        "purge-inactive" | "restart-all" | "start-all" | "migrate-vps" => role >= Role::Admin,
+        "stop-all" => role >= Role::Owner,
+        _ => false,
+    }
+}
+
 async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()> {
     let parts: Vec<&str> = custom_id.split(':').collect();
     let scope = parts.get(1).copied().unwrap_or_default();
 
+    if !is_known_scope(scope) {
+        ctx.refuse("That button has expired.").await;
+        return Ok(());
+    }
+
     // Author-only enforcement: the sender registered the card author; admins
-    // may always act, everyone else gets a short refusal.
-    let author_id = ctx
-        .data
-        .card_authors
-        .get(&ctx.interaction.message.id.get())
-        .map(|v| *v)
-        .unwrap_or(0);
-    let privileged = scope == "dash" || scope == "help" || scope == "os";
-    let mut allowed =
-        privileged || author_id == 0 || ctx.user() == author_id || ctx.is_admin().await;
-    // A parked secret may also be retried by the user it is addressed to.
-    if !allowed && scope == "dm" {
-        if let Some(token) = parts.get(3) {
-            if let Ok(Some(target)) = ctx.data.db.kv_get(&format!("dm-target:{token}")).await {
-                allowed = target.parse::<u64>().ok() == Some(ctx.user());
+    // may always act, and untracked state-changing cards fail closed unless
+    // the presser is an admin. Handlers re-check permissions as well.
+    let message_id = ctx.interaction.message.id.get();
+    let tracked_author = ctx.data.card_authors.get(&message_id).map(|v| *v);
+    let user = ctx.user();
+    let actor = ctx.actor().await;
+    let is_admin = actor.role() >= Role::Admin;
+    let is_author = tracked_author == Some(user);
+
+    let mut is_dm_target = false;
+    if scope == "dm" && parts.get(2).copied() != Some("dismiss") {
+        let token = parts.get(3).copied().unwrap_or_default();
+        match crate::commands::dm::load_parked(&ctx.data, token).await {
+            Ok(Some(parked)) => is_dm_target = parked.target == Some(user),
+            Ok(None) => {
+                ctx.refuse("This DM retry link has expired.").await;
+                return Ok(());
             }
+            Err(_) => {}
         }
     }
+
+    let allowed = route_allowed(
+        scope,
+        is_admin,
+        is_author,
+        tracked_author.is_some(),
+        is_dm_target,
+    );
     if !allowed {
         ctx.refuse("Only the command author can use these buttons.")
             .await;
@@ -368,6 +461,22 @@ async fn pagination(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
 async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
     let action = parts.get(2).copied().unwrap_or_default();
     let vps_name = parts.get(3).copied().unwrap_or_default();
+    let Some(vps) = crate::vps::repo::get(ctx.data.db.pool(), vps_name).await? else {
+        ctx.refuse(&format!(
+            "VPS '{vps_name}' no longer exists. Check `&myvps`."
+        ))
+        .await;
+        return Ok(());
+    };
+    // Re-check ownership/admin on every press: card visibility never grants
+    // permission to operate another user's instance.
+    let actor = ctx.actor().await;
+    if !can_operate_vps(actor.role(), ctx.user(), vps.owner_id) {
+        ctx.refuse("You can only manage your own VPS instances.")
+            .await;
+        return Ok(());
+    }
+
     let (busy_title, busy_desc, busy_estimate) = match action {
         "start" => (
             format!("{}Starting…", ui::emoji::icon_spaced("start")),
@@ -416,22 +525,6 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
         ctx.begin_private(busy_card).await;
     }
 
-    let Some(vps) = crate::vps::repo::get(ctx.data.db.pool(), vps_name).await? else {
-        let card = ui::error(
-            "vps",
-            &ctx.data.config.brand,
-            &format!("VPS '{vps_name}' no longer exists"),
-            "Check `&myvps` for your current instances.",
-            "AUR-E-404",
-        );
-        if action == "manage" {
-            ctx.edit_public(card).await;
-        } else {
-            ctx.edit_private(card).await;
-        }
-        return Ok(());
-    };
-
     let lifecycle = match action {
         "start" => Some(crate::vps::LifecycleAction::Start),
         "stop" => Some(crate::vps::LifecycleAction::Stop { force: false }),
@@ -439,9 +532,19 @@ async fn vps_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Resu
         _ => None,
     };
 
-    if let Some(action) = lifecycle {
-        match crate::vps::lifecycle(&ctx.data.db, &ctx.data.runtimes, &vps, action).await {
+    if let Some(lifecycle) = lifecycle {
+        match crate::vps::lifecycle(&ctx.data.db, &ctx.data.runtimes, &vps, lifecycle).await {
             Ok(updated) => {
+                crate::security::audit::record(
+                    &ctx.data.db,
+                    ctx.user(),
+                    ctx.interaction.guild_id.map(|g| g.get()),
+                    &format!("button-{action}-vps"),
+                    &updated.name,
+                    "ok",
+                    "confirmed via card button",
+                )
+                .await;
                 let card = ui::vps_card(
                     &updated,
                     &ctx.data.config.brand,
@@ -624,28 +727,36 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
     }
     // Custom id: `aur:dm:retry:<token>`.
     let token = parts.get(3).copied().unwrap_or_default();
-    // Pending DM payloads live in the keyvals table under dm-pending:<token>.
-    let payload = ctx
-        .data
-        .db
-        .kv_get(&format!("dm-pending:{token}"))
-        .await?
-        .ok_or_else(|| crate::errors::AuralixError::not_found("this DM retry link expired"))?;
+    // Pending DM payloads live in keyvals with a 24h expiry.
+    let Some(parked) = crate::commands::dm::load_parked(&ctx.data, token).await? else {
+        ctx.refuse("This DM retry link has expired.").await;
+        return Ok(());
+    };
+    let crate::commands::dm::ParkedDm {
+        payload,
+        title,
+        body,
+        target,
+    } = parked;
     // Secrets for another user are always delivered to that user, never to
-    // whoever pressed the button.
-    let target = ctx
+    // whoever pressed the button. Re-check in the handler (defense in depth).
+    let target_id = target.unwrap_or(ctx.user());
+    let actor = ctx.actor().await;
+    let is_admin = actor.role() >= Role::Admin;
+    let tracked_author = ctx
         .data
-        .db
-        .kv_get(&format!("dm-target:{token}"))
-        .await?
-        .and_then(|raw| raw.parse::<u64>().ok())
-        .map(serenity::UserId::new)
-        .unwrap_or(ctx.interaction.user.id);
+        .card_authors
+        .get(&ctx.interaction.message.id.get())
+        .map(|v| *v);
+    if !(is_admin || target_id == ctx.user() || tracked_author == Some(ctx.user())) {
+        ctx.refuse("This DM retry link belongs to another user.")
+            .await;
+        return Ok(());
+    }
+    let target = serenity::UserId::new(target_id);
     // Rebuild the premium DM card: structured title/body keys when parked
     // by the current code, legacy payload parsing as fallback.
-    let parked_title = ctx.data.db.kv_get(&format!("dm-title:{token}")).await?;
-    let parked_body = ctx.data.db.kv_get(&format!("dm-body:{token}")).await?;
-    let (title, body) = match (parked_title, parked_body) {
+    let (title, body) = match (title, body) {
         (Some(t), Some(b)) => (t, b),
         _ => crate::commands::dm::parse_parked_payload(&payload),
     };
@@ -677,11 +788,90 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
 async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
     let action = parts.get(2).copied().unwrap_or_default();
     let arg = parts.get(3).copied().unwrap_or_default();
+    let data = &ctx.data;
+    let actor = ctx.actor().await;
+
+    if !matches!(
+        action,
+        "delete-vps" | "purge-inactive" | "stop-all" | "restart-all" | "start-all" | "migrate-vps"
+    ) {
+        ctx.refuse("Unknown confirmation action.").await;
+        return Ok(());
+    }
+
+    // Re-check authorization and validate targets before touching the card.
+    let mut vps_row: Option<crate::vps::models::Vps> = None;
+    let mut target_node: Option<String> = None;
+    match action {
+        "delete-vps" => {
+            let Some(vps) = crate::vps::repo::get(data.db.pool(), arg).await? else {
+                ctx.refuse("This VPS no longer exists.").await;
+                return Ok(());
+            };
+            if !confirm_action_authorized(action, actor.role(), ctx.user(), Some(vps.owner_id)) {
+                ctx.refuse("Only the owner or a bot admin can delete this VPS.")
+                    .await;
+                return Ok(());
+            }
+            vps_row = Some(vps);
+        }
+        "migrate-vps" => {
+            let target = parts.get(4).copied().unwrap_or_default();
+            if !confirm_action_authorized(action, actor.role(), ctx.user(), None) {
+                ctx.refuse("Only bot admins can migrate VPS.").await;
+                return Ok(());
+            }
+            let Some(vps) = crate::vps::repo::get(data.db.pool(), arg).await? else {
+                ctx.refuse("This VPS no longer exists.").await;
+                return Ok(());
+            };
+            let Some(node) = crate::nodes::get(data.db.pool(), target).await? else {
+                ctx.refuse("That target node no longer exists.").await;
+                return Ok(());
+            };
+            if node.enabled == 0 {
+                ctx.refuse("That target node is disabled.").await;
+                return Ok(());
+            }
+            if target == vps.node {
+                ctx.refuse("That VPS is already on that node.").await;
+                return Ok(());
+            }
+            vps_row = Some(vps);
+            target_node = Some(target.to_string());
+        }
+        "purge-inactive" if !confirm_action_authorized(action, actor.role(), ctx.user(), None) => {
+            ctx.refuse("Only bot admins can purge inactive VPS.").await;
+            return Ok(());
+        }
+        "stop-all" if !confirm_action_authorized(action, actor.role(), ctx.user(), None) => {
+            ctx.refuse("Only the bot owner can stop the whole fleet.")
+                .await;
+            return Ok(());
+        }
+        "restart-all" | "start-all"
+            if !confirm_action_authorized(action, actor.role(), ctx.user(), None) =>
+        {
+            ctx.refuse("Only bot admins can control the whole fleet.")
+                .await;
+            return Ok(());
+        }
+        _ => {}
+    }
+
     let (busy_title, busy_desc, busy_estimate) = match action {
         "delete-vps" => (
             format!("{}Deleting…", ui::emoji::icon_spaced("delete")),
             format!("Destroying **{arg}** and all of its data permanently."),
             "about 5\u{2013}20 seconds",
+        ),
+        "migrate-vps" => (
+            format!("{}Migrating…", ui::emoji::icon_spaced("working")),
+            format!(
+                "Moving **{arg}** to **{}**.",
+                target_node.as_deref().unwrap_or("the target node")
+            ),
+            "about 1\u{2013}3 minutes",
         ),
         "purge-inactive" => (
             format!("{}Purging expired VPS…", ui::emoji::icon_spaced("delete")),
@@ -704,25 +894,16 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
     };
     ctx.begin_public(ui::busy(
         "vps",
-        &ctx.data.config.brand,
+        &data.config.brand,
         &busy_title,
         &busy_desc,
         busy_estimate,
     ))
     .await;
-    let data = &ctx.data;
 
     match action {
         "delete-vps" => {
-            let Some(vps) = crate::vps::repo::get(data.db.pool(), arg).await? else {
-                ctx.edit_message_with(ui::error(
-                    "vps",
-                    &data.config.brand,
-                    "VPS not found",
-                    "Check `&myvps`.",
-                    "AUR-E-404",
-                ))
-                .await;
+            let Some(vps) = vps_row else {
                 return Ok(());
             };
             match crate::vps::delete(&data.db, &data.runtimes, &vps).await {
@@ -769,6 +950,16 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
                     deleted.push(vps.name);
                 }
             }
+            crate::security::audit::record(
+                &data.db,
+                ctx.user(),
+                ctx.interaction.guild_id.map(|g| g.get()),
+                "purge-inactive",
+                "fleet",
+                "ok",
+                &deleted.join(","),
+            )
+            .await;
             let desc = if deleted.is_empty() {
                 "Nothing to purge: no expired VPS found.".to_string()
             } else {
@@ -785,6 +976,52 @@ async fn confirm_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::
                 &desc,
             ))
             .await;
+        }
+        "migrate-vps" => {
+            let (Some(vps), Some(target)) = (vps_row, target_node) else {
+                return Ok(());
+            };
+            match crate::vps::migrate(&data.db, &data.runtimes, &vps, &target).await {
+                Ok(updated) => {
+                    crate::security::audit::record(
+                        &data.db,
+                        ctx.user(),
+                        ctx.interaction.guild_id.map(|g| g.get()),
+                        "migrate-vps",
+                        &updated.name,
+                        "ok",
+                        &format!("target={target}"),
+                    )
+                    .await;
+                    ctx.edit_message_with(ui::success(
+                        "vps",
+                        &data.config.brand,
+                        "Migration complete",
+                        &format!("**{}** was migrated to **{}**.", updated.name, target),
+                    ))
+                    .await;
+                }
+                Err(e) => {
+                    crate::security::audit::record(
+                        &data.db,
+                        ctx.user(),
+                        ctx.interaction.guild_id.map(|g| g.get()),
+                        "migrate-vps",
+                        &vps.name,
+                        "failed",
+                        &format!("target={target}: {e}"),
+                    )
+                    .await;
+                    ctx.edit_message_with(ui::error(
+                        "vps",
+                        &data.config.brand,
+                        &e.to_string(),
+                        "Retry or contact an admin.",
+                        "AUR-E-RTM",
+                    ))
+                    .await;
+                }
+            }
         }
         "stop-all" | "restart-all" | "start-all" => {
             use crate::commands::vps_admin::FleetKind;
@@ -831,4 +1068,121 @@ async fn cancel_action(ctx: &InteractionCtx) -> crate::errors::Result<()> {
     ))
     .await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_fails_closed_for_untracked_cards() {
+        // Untracked state-changing scopes are refused for ordinary users.
+        for scope in ["vps", "confirm", "manage", "create", "cancel", "pg", "os"] {
+            assert!(
+                !route_allowed(scope, false, false, false, false),
+                "untracked scope {scope} must fail closed"
+            );
+        }
+        // Public/safe or handler-gated scopes remain reachable.
+        assert!(route_allowed("help", false, false, false, false));
+        assert!(route_allowed("purge", false, false, false, false));
+        assert!(!route_allowed("dash", false, false, false, false));
+        assert!(route_allowed("dash", true, false, false, false));
+        assert!(route_allowed("dm", false, false, false, true));
+        assert!(!route_allowed("dm", false, false, false, false));
+        assert!(!route_allowed("bogus", true, false, false, false));
+    }
+
+    #[test]
+    fn router_restricts_tracked_cards_to_author_or_admin() {
+        assert!(route_allowed("vps", false, true, true, false));
+        assert!(!route_allowed("vps", false, false, true, false));
+        assert!(route_allowed("vps", true, false, true, false));
+        assert!(route_allowed("confirm", false, true, true, false));
+        assert!(!route_allowed("confirm", false, false, true, false));
+        assert!(route_allowed("manage", false, true, true, false));
+        assert!(!route_allowed("manage", false, false, true, false));
+        // Handler-gated scopes allow their own authorization.
+        assert!(route_allowed("purge", false, false, true, false));
+        assert!(!route_allowed("dash", false, true, true, false));
+    }
+
+    #[test]
+    fn confirm_actions_require_proper_roles() {
+        assert!(confirm_action_authorized(
+            "delete-vps",
+            Role::VpsUser,
+            10,
+            Some(10)
+        ));
+        assert!(!confirm_action_authorized(
+            "delete-vps",
+            Role::VpsUser,
+            11,
+            Some(10)
+        ));
+        assert!(confirm_action_authorized(
+            "delete-vps",
+            Role::Admin,
+            11,
+            Some(10)
+        ));
+        assert!(!confirm_action_authorized(
+            "purge-inactive",
+            Role::VpsUser,
+            10,
+            None
+        ));
+        assert!(confirm_action_authorized(
+            "purge-inactive",
+            Role::Admin,
+            10,
+            None
+        ));
+        assert!(!confirm_action_authorized(
+            "stop-all",
+            Role::Admin,
+            10,
+            None
+        ));
+        assert!(confirm_action_authorized("stop-all", Role::Owner, 10, None));
+        assert!(confirm_action_authorized(
+            "restart-all",
+            Role::Admin,
+            10,
+            None
+        ));
+        assert!(!confirm_action_authorized(
+            "restart-all",
+            Role::VpsUser,
+            10,
+            None
+        ));
+        assert!(confirm_action_authorized(
+            "migrate-vps",
+            Role::Admin,
+            10,
+            None
+        ));
+        assert!(!confirm_action_authorized(
+            "migrate-vps",
+            Role::VpsUser,
+            10,
+            None
+        ));
+        assert!(!confirm_action_authorized(
+            "unknown",
+            Role::Owner,
+            10,
+            Some(10)
+        ));
+    }
+
+    #[test]
+    fn vps_buttons_require_owner_or_admin() {
+        assert!(can_operate_vps(Role::VpsUser, 10, 10));
+        assert!(!can_operate_vps(Role::VpsUser, 11, 10));
+        assert!(can_operate_vps(Role::Admin, 11, 10));
+        assert!(can_operate_vps(Role::Owner, 11, 10));
+    }
 }

@@ -55,6 +55,25 @@ pub struct Data {
     pub card_authors: Arc<dashmap::DashMap<u64, u64>>,
 }
 
+/// Maximum tracked card authors kept in memory before pruning old entries.
+const CARD_AUTHORS_CAP: usize = 4096;
+
+/// Track a message's command author for component authorship checks. The map
+/// is bounded so long-running bots do not grow memory without limit; older
+/// entries are evicted (fail-closed for untracked cards, though handlers
+/// still re-check ownership/permissions).
+pub fn remember_card_author(data: &Data, message_id: u64, author_id: u64) {
+    let map = &data.card_authors;
+    if map.len() >= CARD_AUTHORS_CAP {
+        let excess = map.len() / 2;
+        let doomed: Vec<u64> = map.iter().take(excess).map(|e| *e.key()).collect();
+        for key in doomed {
+            map.remove(&key);
+        }
+    }
+    map.insert(message_id, author_id);
+}
+
 /// Send a card and remember its author so only they can press its buttons.
 pub async fn send_card(
     ctx: Context<'_>,
@@ -62,9 +81,7 @@ pub async fn send_card(
 ) -> Result<poise::ReplyHandle<'_>, Error> {
     let handle = ctx.send(card.into_reply()).await?;
     if let Ok(msg) = handle.message().await {
-        ctx.data()
-            .card_authors
-            .insert(msg.id.get(), ctx.author().id.get());
+        remember_card_author(ctx.data(), msg.id.get(), ctx.author().id.get());
     }
     Ok(handle)
 }

@@ -211,7 +211,7 @@ fn looks_like_user_arg(token: &str) -> bool {
 /// Whether `actor` may manage a VPS owned by `owner_id`: owners may manage
 /// their own instances; bot admins (including config owners) may manage any.
 pub fn can_manage(actor: &Actor, owner_id: u64) -> bool {
-    actor.role() >= Role::Admin || actor.user_id == owner_id
+    actor.can_admin_vps(owner_id)
 }
 
 fn now() -> i64 {

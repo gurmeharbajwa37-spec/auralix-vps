@@ -97,9 +97,17 @@ impl Actor {
         self.role() >= permission.min_role()
     }
 
-    /// Whether the actor may act on a VPS owned by `owner_id`.
+    /// Whether the actor may administrate a VPS owned by `owner_id`
+    /// (owner or bot admin). Whitelisted users are deliberately excluded:
+    /// they only get access-tool permissions via [`Self::can_manage_vps`].
+    pub fn can_admin_vps(&self, owner_id: u64) -> bool {
+        self.role() >= Role::Admin || self.user_id == owner_id
+    }
+
+    /// Whether the actor may use access tools on a VPS owned by `owner_id`
+    /// (owner, bot admin, or whitelisted user).
     pub fn can_manage_vps(&self, owner_id: u64, is_whitelisted: bool) -> bool {
-        self.role() >= Role::Admin || self.user_id == owner_id || is_whitelisted
+        self.can_admin_vps(owner_id) || is_whitelisted
     }
 }
 
@@ -154,10 +162,13 @@ mod tests {
     #[test]
     fn vps_management() {
         let user = actor(false, false, true);
+        assert!(user.can_admin_vps(1));
+        assert!(!user.can_admin_vps(2));
         assert!(user.can_manage_vps(1, false));
         assert!(!user.can_manage_vps(2, false));
         assert!(user.can_manage_vps(2, true));
         let admin = actor(false, true, false);
+        assert!(admin.can_admin_vps(42));
         assert!(admin.can_manage_vps(42, false));
     }
 

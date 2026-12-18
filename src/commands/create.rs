@@ -11,11 +11,13 @@ use poise::serenity_prelude as serenity;
 
 use crate::commands::catalog;
 use crate::commands::interactions::InteractionCtx;
-use crate::commands::{check_permission, prefix_for, send_card, Context, Data, Error};
+use crate::commands::{
+    check_admin_or_guild_admin, is_guild_admin, prefix_for, send_card, Context, Data, Error,
+};
 use crate::config::RuntimeKind;
 use crate::db::{admins, guilds};
 use crate::errors::{AuralixError, Result as AResult};
-use crate::security::rbac::{Permission, Role};
+use crate::security::rbac::Role;
 use crate::security::validation;
 use crate::ui;
 use crate::vps::createflow::CreateFlow;
@@ -30,7 +32,7 @@ pub async fn create(
     #[description = "Disk in GB"] disk_gb: Option<u32>,
     #[description = "Target user mention (admins only)"] target: Option<serenity::UserId>,
 ) -> std::result::Result<(), Error> {
-    if !check_permission(ctx, Permission::Public).await? {
+    if !check_admin_or_guild_admin(ctx).await? {
         return Ok(());
     }
     let data = ctx.data();
@@ -118,7 +120,7 @@ pub async fn create(
 
     // Creating for somebody else is an administrative action.
     let actor = crate::commands::actor_for(data, author).await;
-    if target != author && actor.role() < Role::Admin {
+    if target != author && actor.role() < Role::Admin && !is_guild_admin(ctx).await {
         send_card(
             ctx,
             ui::denied(

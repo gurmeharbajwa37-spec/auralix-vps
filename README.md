@@ -57,8 +57,8 @@ Verify an install without Discord:
 
 ```
 &help              categorized help with a select menu
-&create 2 2 20            guided deploy: pick node, type and OS (password by DM)
-&create 2 2 20 @user      admins: create a VPS owned by another user
+&create 2 2 20            admin/bot-admin only: guided deploy, pick node/type/OS (password by DM)
+&create 2 2 20 @user      admin/bot-admin only: create a VPS owned by another user
 &myvps             your instances
 &manage            button panel to manage your VPS (admins: &manage @user)
 &ssh web-1         SSH details by DM

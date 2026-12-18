@@ -108,10 +108,43 @@ pub async fn actor_for(data: &Data, user_id: u64) -> crate::security::rbac::Acto
     }
 }
 
+/// Whether the invoking user is an administrator in the current Discord
+/// guild: the guild owner or a member holding the Administrator permission.
+/// Always false in DMs.
+pub async fn is_guild_admin(ctx: Context<'_>) -> bool {
+    let Some(guild_id) = ctx.guild_id() else {
+        return false;
+    };
+    let Some(member) = ctx.author_member().await else {
+        return false;
+    };
+    let Some(guild) = ctx.cache().guild(guild_id) else {
+        return false;
+    };
+    guild.owner_id == member.user.id
+        || guild
+            .member_permissions(member.as_ref())
+            .contains(serenity::Permissions::ADMINISTRATOR)
+}
+
 /// Central permission gate used by every command check.
 pub async fn check_permission(
     ctx: Context<'_>,
     permission: crate::security::rbac::Permission,
+) -> Result<bool, Error> {
+    check_permission_inner(ctx, permission, false).await
+}
+
+/// Gate for commands open only to bot admins/owners and Discord guild
+/// administrators (guild owner or Administrator permission).
+pub async fn check_admin_or_guild_admin(ctx: Context<'_>) -> Result<bool, Error> {
+    check_permission_inner(ctx, crate::security::rbac::Permission::Admin, true).await
+}
+
+async fn check_permission_inner(
+    ctx: Context<'_>,
+    permission: crate::security::rbac::Permission,
+    allow_guild_admin: bool,
 ) -> Result<bool, Error> {
     // Prime this guild's custom button emoji before any card is built.
     crate::ui::emoji::ensure(ctx.http()).await;
@@ -123,7 +156,11 @@ pub async fn check_permission(
         return Err(AuralixError::RateLimited(wait.as_secs().max(1)));
     }
     let actor = actor_for(ctx.data(), user_id).await;
-    if !actor.satisfies(permission) {
+    let allowed = actor.satisfies(permission)
+        || (allow_guild_admin
+            && permission == crate::security::rbac::Permission::Admin
+            && is_guild_admin(ctx).await);
+    if !allowed {
         let section = section_of(&ctx);
         let card = crate::ui::denied(
             &section,

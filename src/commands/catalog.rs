@@ -96,8 +96,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         usage: "create <ram_gb> <cpu> <disk_gb> [@user]",
         example: "create 2 2 20 @user",
         category: "vps",
-        permission: Permission::Public,
-        description: "Guided VPS creation: node → virtualization → OS → deploy",
+        permission: Permission::Admin,
+        description: "Admin-only guided VPS creation: node → virtualization → OS → deploy",
     },
     CommandInfo {
         name: "deploy-status",
@@ -1566,6 +1566,7 @@ mod tests {
         assert!(create.aliases.contains(&"deploy"));
         assert_eq!(find("deploy").map(|c| c.name), Some("create"));
         assert_eq!(create.usage, "create <ram_gb> <cpu> <disk_gb> [@user]");
+        assert_eq!(create.permission, Permission::Admin);
     }
 
     #[test]

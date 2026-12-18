@@ -219,8 +219,10 @@ pub async fn ensure_log_channels(
     })
 }
 
-/// Post the bot's logo and an asset reference into the materials hub channel so
-/// admins always have the official branding on hand.
+/// Post the bot's logo and status icons as Discord attachments into the
+/// materials hub channel so admins always have the official branding on hand.
+/// Attachments are used instead of source URLs so the raw asset links never
+/// appear in a message payload.
 async fn post_materials_intro(data: &Data, http: &serenity::Http, channel_id: u64) {
     let brand = &data.config.brand;
     let mut embed = crate::ui::card::base_embed(
@@ -228,31 +230,44 @@ async fn post_materials_intro(data: &Data, http: &serenity::Http, channel_id: u6
             "{}Auralix materials & branding",
             crate::ui::emoji::icon_spaced("manage")
         ),
-        "This is the bot's branding hub. Below are the official Auralix logos and visual \
-         assets — reuse them for the server, banners, docs or socials.",
+        "This is the bot's branding hub. The official Auralix logos and visual assets are \
+         attached below — reuse them for the server, banners, docs or socials.",
         crate::ui::tokens::ACCENT,
         "materials",
         brand,
     );
-    let mut assets = String::new();
-    match crate::ui::branding::brand_logo() {
-        Some(logo) => {
-            embed = embed.image(logo);
-            assets.push_str(&format!("**Brand logo:** `{logo}`\n"));
-        }
-        None => assets.push_str("**Brand logo:** not configured.\n"),
+    let mut files: Vec<serenity::CreateAttachment> = Vec::new();
+    if let Some((att, reference)) = crate::ui::branding::brand_attachment() {
+        embed = embed.image(reference);
+        files.push(att);
     }
-    if let Some(base) = crate::ui::branding::author_icon() {
-        if let Some((dir, _)) = base.rsplit_once('/') {
-            assets.push_str(&format!(
-                "**Status icons:** `{dir}/running.gif`, `{dir}/stopped.gif`, \
-                 `{dir}/suspended.gif`, `{dir}/creating.gif`, `{dir}/failed.gif`\n"
+    let statuses = crate::ui::branding::status_attachments();
+    if statuses.is_empty() && files.is_empty() {
+        embed = embed.field(
+            "Assets unavailable",
+            "Branding assets could not be loaded at startup. Check `AURALIX_BRAND_ICON_URL` and restart the bot.",
+            false,
+        );
+    } else {
+        let mut names = String::new();
+        for (status, att) in statuses {
+            names.push_str(&format!(
+                "\u{2022} `{status}` \u{2014} attached as `{}`\n",
+                att.filename
             ));
+            files.push(att);
         }
+        if !names.is_empty() {
+            embed = embed.field("Status icons", names, false);
+        }
+        embed = embed.field(
+            "Protected assets",
+            "Images are sent as Discord attachments rather than linked from their source URL, \
+             so the raw asset URLs are not exposed in messages.",
+            false,
+        );
     }
-    assets.push_str("\n-# These are the bot's asset URLs. Keep this channel admin-only.");
-    embed = embed.field("Available assets", assets, false);
-    let message = serenity::CreateMessage::new().embed(embed);
+    let message = serenity::CreateMessage::new().embed(embed).add_files(files);
     if let Err(e) = serenity::ChannelId::new(channel_id)
         .send_message(http, message)
         .await
@@ -298,7 +313,11 @@ pub async fn log_event(
         .description(description)
         .color(kind.color())
         .timestamp(serenity::Timestamp::now());
-    let message = serenity::CreateMessage::new().embed(embed);
+    let (embed, logo) = crate::ui::card::attach_brand(embed);
+    let mut message = serenity::CreateMessage::new().embed(embed);
+    if let Some(att) = logo {
+        message = message.add_file(att);
+    }
     match serenity::ChannelId::new(channel_id)
         .send_message(http, message)
         .await

@@ -48,8 +48,11 @@ impl InteractionCtx {
         if let Some(c) = &card.content {
             builder = builder.content(c.clone());
         }
-        if let Some(e) = card.embed.clone() {
+        if let Some(e) = card.resolved_embed() {
             builder = builder.embed(e);
+        }
+        if let Some(a) = card.resolved_attachment() {
+            builder = builder.add_file(a);
         }
         if !card.components.is_empty() {
             builder = builder.components(card.components.clone());
@@ -67,8 +70,11 @@ impl InteractionCtx {
         if let Some(c) = &card.content {
             builder = builder.content(c.clone());
         }
-        if let Some(e) = card.embed.clone() {
+        if let Some(e) = card.resolved_embed() {
             builder = builder.embed(e);
+        }
+        if let Some(a) = card.resolved_attachment() {
+            builder = builder.add_file(a);
         }
         if !card.components.is_empty() {
             builder = builder.components(card.components.clone());
@@ -110,8 +116,11 @@ impl InteractionCtx {
         if let Some(c) = &card.content {
             builder = builder.content(c.clone());
         }
-        if let Some(e) = card.embed.clone() {
+        if let Some(e) = card.resolved_embed() {
             builder = builder.embed(e);
+        }
+        if let Some(a) = card.resolved_attachment() {
+            builder = builder.add_file(a);
         }
         if !card.components.is_empty() {
             builder = builder.components(card.components.clone());
@@ -151,8 +160,11 @@ impl InteractionCtx {
         if let Some(c) = &card.content {
             builder = builder.content(c.clone());
         }
-        if let Some(e) = card.embed.clone() {
+        if let Some(e) = card.resolved_embed() {
             builder = builder.embed(e);
+        }
+        if let Some(a) = card.resolved_attachment() {
+            builder = builder.add_file(a);
         }
         if !card.components.is_empty() {
             builder = builder.components(card.components.clone());
@@ -169,8 +181,11 @@ impl InteractionCtx {
         if let Some(c) = &card.content {
             edit = edit.content(c.clone());
         }
-        if let Some(e) = card.embed.clone() {
+        if let Some(e) = card.resolved_embed() {
             edit = edit.embed(e);
+        }
+        if let Some(a) = card.resolved_attachment() {
+            edit = edit.new_attachment(a);
         }
         if !card.components.is_empty() {
             edit = edit.components(card.components.clone());
@@ -629,13 +644,12 @@ async fn retry_dm(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result
         _ => crate::commands::dm::parse_parked_payload(&payload),
     };
     let embed = crate::commands::dm::secret_embed(&title, &body, &ctx.data.config.brand);
-    match target
-        .direct_message(
-            &ctx.serenity.http,
-            serenity::CreateMessage::new().embed(embed),
-        )
-        .await
-    {
+    let (embed, logo) = ui::card::attach_brand(embed);
+    let mut message = serenity::CreateMessage::new().embed(embed);
+    if let Some(att) = logo {
+        message = message.add_file(att);
+    }
+    match target.direct_message(&ctx.serenity.http, message).await {
         Ok(_) => {
             let _ = crate::commands::dm::clear_parked(&ctx.data, token).await;
             ctx.refuse(&format!(

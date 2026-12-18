@@ -390,7 +390,7 @@ fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool, icons: ui::Ico
     }
     ui::Card::new()
         .embed(|_e| {
-            let mut embed = ui::card::base_embed(
+            let embed = ui::card::base_embed(
                 format!("{}{}", ui::emoji::icon_spaced("manage"), v.name),
                 desc.trim(),
                 ui::tokens::color_for_status(&v.status),
@@ -441,11 +441,9 @@ fn panel_card(data: &Data, actor: &Actor, v: &Vps, missing: bool, icons: ui::Ico
                 true,
             );
             // The &manage panel leads with the animated Auralix brand logo
-            // instead of a per-status badge; status is still conveyed by the
-            // title icon, embed colour and the Status field.
-            if let Some(url) = ui::branding::brand_logo() {
-                embed = embed.thumbnail(url);
-            }
+            // (Card's default attachment thumbnail) instead of a per-status
+            // badge; status is still conveyed by the title icon, embed colour
+            // and the Status field.
             embed
         })
         .components(ui::components::manage_action_rows(
@@ -491,18 +489,15 @@ fn action_notice(
     };
     ui::Card::new()
         .embed(|_e| {
-            let mut embed = ui::card::base_embed(
+            ui::card::base_embed(
                 display_title.as_str(),
                 full_desc.as_str(),
                 color,
                 "manage",
                 &data.config.brand,
-            );
-            if let Some(url) = ui::branding::status_icon(&v.status) {
-                embed = embed.thumbnail(url);
-            }
-            embed
+            )
         })
+        .thumbnail_status(&v.status)
         .components(ui::components::manage_action_rows(
             &v.id,
             actor.role() >= Role::Admin,
@@ -689,7 +684,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             );
             let card = ui::Card::new()
                 .embed(|_e| {
-                    let mut embed = ui::card::base_embed(
+                    let embed = ui::card::base_embed(
                         format!("{} Reinstall VPS?", ui::emoji::icon_spaced("reinstall")),
                         &desc,
                         ui::tokens::WARNING,
@@ -711,11 +706,9 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         ),
                         true,
                     );
-                    if let Some(url) = ui::branding::status_icon(&vps_row.status) {
-                        embed = embed.thumbnail(url);
-                    }
                     embed
                 })
+                .thumbnail_status(&vps_row.status)
                 .components(ui::components::manage_reinstall_confirm_rows(
                     &vps_row.id,
                     icons,
@@ -748,7 +741,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             }
             let card = ui::Card::new()
                 .embed(|_e| {
-                    let mut embed = ui::card::base_embed(
+                    let embed = ui::card::base_embed(
                         format!("{} Select new OS", ui::emoji::icon_spaced("reinstall")),
                         &desc,
                         ui::tokens::WARNING,
@@ -757,11 +750,9 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                     )
                     .field("Instance", format!("**{}**", vps_row.name), true)
                     .field("Current OS", format!("**{current_label}**"), true);
-                    if let Some(url) = ui::branding::status_icon(&vps_row.status) {
-                        embed = embed.thumbnail(url);
-                    }
                     embed
                 })
+                .thumbnail_status(&vps_row.status)
                 .components(vec![
                     ui::components::manage_os_select(&vps_row.id, &images),
                     ui::components::manage_back_row(&vps_row.id, icons),
@@ -1443,7 +1434,7 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
             );
             let card = ui::Card::new()
                 .embed(|_e| {
-                    let mut embed = ui::card::base_embed(
+                    let embed = ui::card::base_embed(
                         format!("{} Confirm delete", ui::emoji::icon_spaced("delete")),
                         &desc,
                         ui::tokens::ERROR,
@@ -1461,11 +1452,9 @@ pub async fn handle_action(ctx: &InteractionCtx, action: &str, vps_ref: &str) ->
                         ),
                         true,
                     );
-                    if let Some(url) = ui::branding::status_icon(&vps_row.status) {
-                        embed = embed.thumbnail(url);
-                    }
                     embed
                 })
+                .thumbnail_status(&vps_row.status)
                 .components(ui::components::manage_delete_confirm_rows(
                     &vps_row.id,
                     icons,

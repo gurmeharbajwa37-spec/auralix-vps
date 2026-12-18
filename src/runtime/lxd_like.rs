@@ -169,11 +169,21 @@ impl LxdLikeRuntime {
         }
     }
 
-    /// One attempt at writing + bind-mounting the generated cpuinfo
-    /// inside the guest. The generated file lives on the guest rootfs
-    /// (persistent across restarts); the bind mount itself is recreated
-    /// after every start by `apply_cpuinfo_mask`.
-    async fn try_cpuinfo_mask_once(&self, name: &str, content: &str) -> Result<()> {
+    /// One attempt at writing + bind-mounting the generated CPU views
+    /// inside the guest. The generated files live on the guest rootfs
+    /// (persistent across restarts); the bind mounts themselves are
+    /// recreated after every start by `apply_cpuinfo_mask`.
+    ///
+    /// Besides `/proc/cpuinfo`, we also mask the sysfs CPU topology files
+    /// (`online`, `possible`, `present`): glibc's `get_nprocs()` /
+    /// `get_nprocs_conf()` — and therefore tools like `fastfetch` and `nproc`
+    /// — read those, not `/proc/cpuinfo`, so masking only cpuinfo left the
+    /// guest reporting every host CPU.
+    ///
+    /// The `/proc/cpuinfo` mount is required (it drives the retry loop while
+    /// the guest boots); the sysfs mounts are best-effort so a host where a
+    /// target is read-only still gets cpuinfo masking.
+    async fn try_cpuinfo_mask_once(&self, name: &str, content: &str, cpu: u32) -> Result<()> {
         let write = self
             .exec_stdin(
                 name,
@@ -185,6 +195,19 @@ impl LxdLikeRuntime {
             return Err(AuralixError::runtime(format!(
                 "writing guest cpuinfo failed: {}",
                 self.redactor.scrub(&write.tail(200))
+            )));
+        }
+        let list = cpu_list_content(cpu);
+        let list_script = format!(
+            "printf '%s' '{list}' > /var/lib/auralix-cpu-online; \
+             printf '%s' '{list}' > /var/lib/auralix-cpu-possible; \
+             printf '%s' '{list}' > /var/lib/auralix-cpu-present"
+        );
+        let write_lists = self.exec(name, &["sh", "-c", &list_script]).await?;
+        if !write_lists.ok() {
+            return Err(AuralixError::runtime(format!(
+                "writing guest cpu topology failed: {}",
+                self.redactor.scrub(&write_lists.tail(200))
             )));
         }
         let mount = self
@@ -203,6 +226,37 @@ impl LxdLikeRuntime {
                 "bind-mounting guest cpuinfo failed: {}",
                 self.redactor.scrub(&mount.tail(200))
             )));
+        }
+        for (src, dst) in [
+            (
+                "/var/lib/auralix-cpu-online",
+                "/sys/devices/system/cpu/online",
+            ),
+            (
+                "/var/lib/auralix-cpu-possible",
+                "/sys/devices/system/cpu/possible",
+            ),
+            (
+                "/var/lib/auralix-cpu-present",
+                "/sys/devices/system/cpu/present",
+            ),
+        ] {
+            match self.exec(name, &["mount", "--bind", src, dst]).await {
+                Ok(out) if out.ok() => {}
+                Ok(out) => tracing::debug!(
+                    target: "runtime",
+                    vps = name,
+                    src,
+                    "sysfs CPU mask mount failed: {}",
+                    self.redactor.scrub(&out.tail(160))
+                ),
+                Err(e) => tracing::debug!(
+                    target: "runtime",
+                    vps = name,
+                    src,
+                    "sysfs CPU mask mount error: {e}"
+                ),
+            }
         }
         Ok(())
     }
@@ -617,7 +671,7 @@ impl VmRuntime for LxdLikeRuntime {
         // briefly before giving up. Callers treat failure as non-fatal.
         let mut last: Option<AuralixError> = None;
         for attempt in 0..15 {
-            match self.try_cpuinfo_mask_once(name, &content).await {
+            match self.try_cpuinfo_mask_once(name, &content, cpu).await {
                 Ok(()) => return Ok(()),
                 Err(e) => last = Some(e),
             }
@@ -783,38 +837,84 @@ pub fn parse_proxy_devices(yaml: &str) -> Vec<PortMap> {
 }
 
 /// Build a `/proc/cpuinfo` view with exactly `count` processor blocks
-/// taken from the host template, renumbered `0..count`. Returns `None`
-/// when the host provides no processor blocks.
+/// taken from the host template, renumbered `0..count`. The per-package
+/// `cpu cores` and `siblings` lines are normalized to the emitted count so
+/// tools that derive a core count from cpuinfo (fastfetch) agree with the
+/// allocated vCPUs. Returns `None` when the host provides no processor blocks.
 pub fn cpuinfo_mask_content(host_cpuinfo: &str, count: u32) -> Option<String> {
     if count == 0 {
         return None;
     }
-    let mut blocks: Vec<String> = Vec::new();
-    for block in host_cpuinfo.split("\n\n") {
-        if !block.lines().any(|l| l.starts_with("processor")) {
-            continue;
+    let raw: Vec<&str> = host_cpuinfo
+        .split("\n\n")
+        .filter(|block| block.lines().any(|l| l.starts_with("processor")))
+        .take(count as usize)
+        .collect();
+    if raw.is_empty() {
+        return None;
+    }
+    let n = raw.len();
+    let blocks: Vec<String> = raw
+        .iter()
+        .enumerate()
+        .map(|(idx, block)| {
+            block
+                .lines()
+                .map(|l| {
+                    if l.starts_with("processor") {
+                        format!("processor\t: {idx}")
+                    } else if l.starts_with("cpu cores") {
+                        format!("cpu cores\t: {n}")
+                    } else if l.starts_with("siblings") {
+                        format!("siblings\t: {n}")
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+    Some(format!("{}\n", blocks.join("\n\n")))
+}
+
+/// A sysfs CPU list (the format used by `/sys/devices/system/cpu/online`,
+/// `possible` and `present`) for exactly `count` CPUs, numbered from 0.
+pub fn cpu_list_content(count: u32) -> String {
+    match count {
+        0 => String::new(),
+        1 => "0\n".to_string(),
+        n => format!("0-{}\n", n - 1),
+    }
+}
+
+/// Count the CPUs described by a sysfs CPU list such as `"0-1"`,
+/// `"0,2,4"` or `"0-1,4"`. Returns `None` when the list is empty or
+/// malformed.
+pub fn parse_cpu_list_count(raw: &str) -> Option<u32> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut total: u32 = 0;
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
         }
-        let idx = blocks.len();
-        let lines: Vec<String> = block
-            .lines()
-            .map(|l| {
-                if l.starts_with("processor") {
-                    format!("processor\t: {idx}")
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect();
-        blocks.push(lines.join("\n"));
-        if blocks.len() >= count as usize {
-            break;
+        if let Some((a, b)) = part.split_once('-') {
+            let a: u32 = a.trim().parse().ok()?;
+            let b: u32 = b.trim().parse().ok()?;
+            if b < a {
+                return None;
+            }
+            total = total.checked_add(b - a + 1)?;
+        } else {
+            part.parse::<u32>().ok()?;
+            total = total.checked_add(1)?;
         }
     }
-    if blocks.is_empty() {
-        None
-    } else {
-        Some(format!("{}\n", blocks.join("\n\n")))
-    }
+    Some(total)
 }
 
 /// Parse an Incus/LXD `limits.cpu` value: a plain count (`"2"`), a
@@ -957,20 +1057,49 @@ mod tests {
 
     #[test]
     fn cpuinfo_mask_takes_first_blocks_and_renumbers() {
-        let host = "processor\t: 14\nmodel name\t: FakeCPU\n\nprocessor\t: 20\nmodel name\t: FakeCPU\n\nprocessor\t: 21\nmodel name\t: FakeCPU\n";
+        let host = "processor\t: 14\nmodel name\t: FakeCPU\ncpu cores\t: 12\nsiblings\t: 24\n\nprocessor\t: 20\nmodel name\t: FakeCPU\ncpu cores\t: 12\nsiblings\t: 24\n\nprocessor\t: 21\nmodel name\t: FakeCPU\n";
         let masked = cpuinfo_mask_content(host, 2).unwrap();
         assert_eq!(masked.matches("processor").count(), 2);
         assert!(masked.contains("processor\t: 0\n"));
         assert!(masked.contains("processor\t: 1\n"));
         assert!(!masked.contains("processor\t: 21"));
         assert!(masked.contains("model name\t: FakeCPU"));
+        // Core-count lines must match the requested vCPU count, not the host.
+        assert!(masked.contains("cpu cores\t: 2\n"), "{masked}");
+        assert!(masked.contains("siblings\t: 2\n"), "{masked}");
+        assert!(!masked.contains("cpu cores\t: 12"), "{masked}");
         // Asking for more than the host has yields everything available.
         let all = cpuinfo_mask_content(host, 8).unwrap();
         assert_eq!(all.matches("processor").count(), 3);
+        assert!(all.contains("cpu cores\t: 3\n"), "{all}");
         // Zero allocation or empty host view yields nothing to apply.
         assert!(cpuinfo_mask_content(host, 0).is_none());
         assert!(cpuinfo_mask_content("", 2).is_none());
         assert!(cpuinfo_mask_content("no cpus here\n", 2).is_none());
+    }
+
+    #[test]
+    fn cpu_list_content_and_parsing() {
+        assert_eq!(cpu_list_content(0), "");
+        assert_eq!(cpu_list_content(1), "0\n");
+        assert_eq!(cpu_list_content(2), "0-1\n");
+        assert_eq!(cpu_list_content(24), "0-23\n");
+
+        assert_eq!(parse_cpu_list_count("0-1"), Some(2));
+        assert_eq!(parse_cpu_list_count("0\n"), Some(1));
+        assert_eq!(parse_cpu_list_count("0-23"), Some(24));
+        assert_eq!(parse_cpu_list_count("0,2,4"), Some(3));
+        assert_eq!(parse_cpu_list_count("0-1,4"), Some(3));
+        assert_eq!(parse_cpu_list_count(""), None);
+        assert_eq!(parse_cpu_list_count("3-1"), None);
+        assert_eq!(parse_cpu_list_count("abc"), None);
+        for n in 1..=16 {
+            assert_eq!(
+                parse_cpu_list_count(&cpu_list_content(n)),
+                Some(n),
+                "roundtrip {n}"
+            );
+        }
     }
 
     #[test]

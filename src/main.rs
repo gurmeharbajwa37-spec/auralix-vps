@@ -160,6 +160,10 @@ async fn main() -> anyhow::Result<()> {
                 // card/button already renders icons.
                 auralix_vps::ui::emoji::refresh(&ctx.http).await;
                 tracing::info!(target: "boot", "icon cache primed");
+                // Download the brand logo + status icons once as attachments so
+                // cards reference them through attachment:// (no raw asset URLs).
+                auralix_vps::ui::branding::load_assets(&ctx.http).await;
+                tracing::info!(target: "boot", "branding assets loaded");
                 // Presence status.
                 ctx.set_presence(
                     Some(serenity::gateway::ActivityData::playing(

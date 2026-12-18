@@ -197,15 +197,29 @@ pub async fn sweep_spec_guards(data: &Data) -> crate::errors::Result<usize> {
             Err(_) => continue,
         };
         if vps.cpu > 0 {
+            // Verify both the cpuinfo processor count and the sysfs CPU view
+            // (what glibc get_nprocs()/fastfetch actually read). Re-apply the
+            // mask whenever either drifts from the allocated vCPU count.
+            let mut cpu_view_ok = false;
             if let Ok(out) = runtime
                 .exec(&vps.name, &["grep", "-c", "^processor", "/proc/cpuinfo"])
                 .await
             {
                 if let Ok(shown) = out.stdout.trim().parse::<u32>() {
-                    if shown != vps.cpu {
-                        let _ = runtime.apply_cpuinfo_mask(&vps.name, vps.cpu).await;
+                    if shown == vps.cpu {
+                        if let Ok(list) = runtime
+                            .exec(&vps.name, &["cat", "/sys/devices/system/cpu/online"])
+                            .await
+                        {
+                            cpu_view_ok =
+                                crate::runtime::lxd_like::parse_cpu_list_count(&list.stdout)
+                                    == Some(vps.cpu);
+                        }
                     }
                 }
+            }
+            if !cpu_view_ok {
+                let _ = runtime.apply_cpuinfo_mask(&vps.name, vps.cpu).await;
             }
         }
         match runtime.disk_usage_bytes(&vps.name).await {
@@ -508,14 +522,17 @@ pub async fn sweep_purge_deadlines(
         .await;
         // DM the owner the "no confirmation" notice.
         let body = crate::commands::purge::no_confirmation_dm_body(&req.vps_name);
-        let embed = crate::ui::card::base_embed(
+        let (embed, logo) = crate::ui::card::attach_brand(crate::ui::card::base_embed(
             format!("{}Auto-purged", crate::ui::emoji::icon_spaced("delete")),
             body,
             crate::ui::tokens::ERROR,
             "vps",
             &data.config.brand,
-        );
-        let message = serenity::CreateMessage::new().embed(embed);
+        ));
+        let mut message = serenity::CreateMessage::new().embed(embed);
+        if let Some(att) = logo {
+            message = message.add_file(att);
+        }
         if let Err(e) = serenity::UserId::new(req.owner())
             .direct_message(http, message)
             .await

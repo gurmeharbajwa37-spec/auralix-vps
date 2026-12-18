@@ -204,11 +204,9 @@ pub fn vps_card(v: &Vps, brand: &str, now_ts: i64, icons: super::Icons) -> Card 
                     format!("**{}/100**", v.health_score()),
                     true,
                 );
-            if let Some(url) = super::branding::status_icon(&v.status) {
-                embed = embed.thumbnail(url);
-            }
             embed
         })
+        .thumbnail_status(&v.status)
         .components(components::vps_action_rows(&v.id, icons))
 }
 

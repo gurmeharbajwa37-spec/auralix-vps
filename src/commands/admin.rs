@@ -729,18 +729,18 @@ pub async fn dm_mass(ctx: Context<'_>) -> Result<(), Error> {
             continue;
         };
         let user = serenity::UserId::new(uid);
-        let res = user
-            .direct_message(
-                ctx.http(),
-                serenity::CreateMessage::new().embed(ui::card::base_embed(
-                    format!("{}Announcement", ui::emoji::icon_spaced("info")),
-                    text.as_str(),
-                    ui::tokens::INFO,
-                    "broadcast",
-                    brand.as_str(),
-                )),
-            )
-            .await;
+        let (embed, logo) = ui::card::attach_brand(ui::card::base_embed(
+            format!("{}Announcement", ui::emoji::icon_spaced("info")),
+            text.as_str(),
+            ui::tokens::INFO,
+            "broadcast",
+            brand.as_str(),
+        ));
+        let mut message = serenity::CreateMessage::new().embed(embed);
+        if let Some(att) = logo {
+            message = message.add_file(att);
+        }
+        let res = user.direct_message(ctx.http(), message).await;
         match res {
             Ok(_) => {
                 sent += 1;

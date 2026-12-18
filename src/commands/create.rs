@@ -624,12 +624,13 @@ async fn run_deploy(
         .await;
     }
 
-    // A VPS an admin/owner deployed on behalf of another user has no reachable
-    // public IP to hand out, so open a Pinggy tunnel and send Termius-ready
-    // login details instead of an address. Self-deployed VPS keep the plain
-    // address delivery.
-    let admin_created = flow.owner_id != flow.author_id;
-    let body = if admin_created && data.config.tunnels_enabled() {
+    // Every deployed VPS is meant to be reached through a public tunnel rather
+    // than its host-internal address (e.g. 10.4.8.0), which is not routable
+    // from outside. So open the tunnel first, then DM the Termius-ready
+    // address + port. Only when tunnels are disabled in config do we fall back
+    // to the internal address as a last resort. This applies to every `&create`
+    // (self-deployed or admin-deployed), so no one is ever handed a dead IP.
+    let body = if data.config.tunnels_enabled() {
         match crate::commands::access::open_tunnel(&data, &row, 22).await {
             Ok((endpoint, _pw)) => crate::commands::dm::tunnel_dm_body(
                 &row.name,
@@ -645,19 +646,12 @@ async fn run_deploy(
                 row.name, row.name, row.name
             ),
         }
-    } else if admin_created {
+    } else {
         // Public tunnels are disabled in config: hand out the host-internal
         // address as a last resort so the instance is still reachable.
         format!(
-            "**{}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{}`\n\n\
+            "**{}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{}`\nOS: {} ({})\nResources: {} GB RAM / {} vCPU / {} GB disk\nNode: {}\nJob id: {}\n\n\
              Public tunnels are disabled in config, so this is the host-internal address. Enable a tunnel mode to get a Termius-ready public address.",
-            row.name,
-            row.ip.as_deref().unwrap_or("<pending-ip>"),
-            password,
-        )
-    } else {
-        format!(
-            "**{}** is ready.\n\nAddress: `{}`\nSSH user: `root`\nPassword: `{}`\nOS: {} ({})\nResources: {} GB RAM / {} vCPU / {} GB disk\nNode: {}\nJob id: {}",
             row.name,
             row.ip.as_deref().unwrap_or("<pending-ip>"),
             password,
@@ -667,7 +661,7 @@ async fn run_deploy(
             flow.cpu,
             flow.disk_gb,
             row.node,
-            job_id
+            job_id,
         )
     };
 
@@ -691,16 +685,7 @@ async fn run_deploy(
                     &retry_token,
                     ui::Icons::for_guild_id(flow.guild_id),
                 )]);
-            let mut message = serenity::CreateMessage::new();
-            if let Some(content) = &card.content {
-                message = message.content(content.clone());
-            }
-            if let Some(embed) = &card.embed {
-                message = message.embed(embed.clone());
-            }
-            if !card.components.is_empty() {
-                message = message.components(card.components.clone());
-            }
+            let message = card.into_message();
             if let Ok(sent) = channel_id.send_message(&http, message).await {
                 data.card_authors.insert(sent.id.get(), flow.author_id);
             }

@@ -68,11 +68,12 @@ pub fn parse_parked_payload(payload: &str) -> (String, String) {
 /// a notice with a Retry DM button. Returns true when delivered.
 pub async fn deliver_secret(ctx: Context<'_>, title: &str, body: &str) -> Result<bool> {
     let data = ctx.data();
-    let embed = secret_embed(title, body, &data.config.brand);
-    let dm = ctx
-        .author()
-        .direct_message(ctx.http(), serenity::CreateMessage::new().embed(embed))
-        .await;
+    let (embed, logo) = ui::card::attach_brand(secret_embed(title, body, &data.config.brand));
+    let mut message = serenity::CreateMessage::new().embed(embed);
+    if let Some(att) = logo {
+        message = message.add_file(att);
+    }
+    let dm = ctx.author().direct_message(ctx.http(), message).await;
     match dm {
         Ok(_) => Ok(true),
         Err(_e) => {
@@ -109,9 +110,13 @@ pub async fn dm_or_park(
     title: &str,
     body: &str,
 ) -> Result<Option<String>> {
-    let embed = secret_embed(title, body, &data.config.brand);
+    let (embed, logo) = ui::card::attach_brand(secret_embed(title, body, &data.config.brand));
+    let mut message = serenity::CreateMessage::new().embed(embed);
+    if let Some(att) = logo {
+        message = message.add_file(att);
+    }
     let dm = serenity::UserId::new(target)
-        .direct_message(http, serenity::CreateMessage::new().embed(embed))
+        .direct_message(http, message)
         .await;
     match dm {
         Ok(_) => Ok(None),

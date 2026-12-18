@@ -33,24 +33,6 @@ impl InteractionCtx {
         actor.role() >= Role::Admin
     }
 
-    /// Whether the pressing user is an administrator in the interaction's
-    /// Discord guild (guild owner or Administrator permission).
-    pub fn is_guild_admin(&self) -> bool {
-        let Some(guild_id) = self.interaction.guild_id else {
-            return false;
-        };
-        let Some(member) = self.interaction.member.as_ref() else {
-            return false;
-        };
-        let Some(guild) = self.serenity.cache.guild(guild_id) else {
-            return false;
-        };
-        guild.owner_id == member.user.id
-            || guild
-                .member_permissions(member)
-                .contains(serenity::Permissions::ADMINISTRATOR)
-    }
-
     /// Defer the interaction (acknowledges without visible response).
     pub async fn defer(&self) {
         let builder = serenity::CreateInteractionResponse::Acknowledge;
@@ -341,12 +323,10 @@ async fn route(ctx: InteractionCtx, custom_id: &str) -> crate::errors::Result<()
 
 /// Guided `&create` flow: node → virtualization → OS → deploy.
 async fn create_action(ctx: &InteractionCtx, parts: &[&str]) -> crate::errors::Result<()> {
-    // Creating a VPS is restricted to bot admins/owners and Discord guild
-    // administrators; re-check on every press so a revoked role can't finish
-    // an in-flight create flow.
-    if !ctx.is_admin().await && !ctx.is_guild_admin() {
-        ctx.refuse("Only admins and bot admins can use `&create`.")
-            .await;
+    // Creating a VPS is restricted to bot admins/owners; re-check on every
+    // press so a revoked role can't finish an in-flight create flow.
+    if !ctx.is_admin().await {
+        ctx.refuse("Only bot admins can use `&create`.").await;
         return Ok(());
     }
     let step = parts.get(2).copied().unwrap_or_default();

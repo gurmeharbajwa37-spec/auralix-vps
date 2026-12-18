@@ -5,7 +5,7 @@ A one‑line installer that sets up the Auralix VPS Discord bot on a fresh VPS.
 ## How to use
 
 ```bash
-curl -fsSL https://github.com/gurmeharbajwa37-spec/auralix-vps/raw/main/install.sh | bash
+curl -fsSL https://github.com/gurmeharbajwa37-spec/auralix-vps/raw/master/install.sh | bash
 ```
 
 The script will:

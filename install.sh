@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Auralix VPS one-line installer for fresh VPS deployment.
-# Usage: curl -fsSL https://github.com/gurmeharbajwa37-spec/auralix-vps/raw/main/install.sh | bash
-# Or: wget -qO- https://github.com/gurmeharbajwa37-spec/auralix-vps/raw/main/install.sh | bash
+# Usage: curl -fsSL https://github.com/gurmeharbajwa37-spec/auralix-vps/raw/master/install.sh | bash
+# Or: wget -qO- https://github.com/gurmeharbajwa37-spec/auralix-vps/raw/master/install.sh | bash
 
 set -euo pipefail
 

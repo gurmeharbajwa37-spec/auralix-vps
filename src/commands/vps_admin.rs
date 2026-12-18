@@ -39,8 +39,9 @@ async fn log_suspension(ctx: &Context<'_>, vps_name: &str, action: &str, detail:
     .await;
 }
 
-/// Best-effort post a monitoring event to the guild's private log channel.
-async fn log_monitoring(ctx: &Context<'_>, title: &str, detail: &str) {
+/// Best-effort post an abuser / high-specs event to the guild's private log
+/// channel (RAM warnings, auto-suspend records, resource changes).
+async fn log_abuser(ctx: &Context<'_>, title: &str, detail: &str) {
     let Some(gid) = ctx.guild_id().map(|g| g.get()) else {
         return;
     };
@@ -48,7 +49,7 @@ async fn log_monitoring(ctx: &Context<'_>, title: &str, detail: &str) {
         ctx.data(),
         ctx.http(),
         gid,
-        crate::logging::channels::LogKind::Monitoring,
+        crate::logging::channels::LogKind::Abuser,
         title,
         detail,
     )
@@ -382,7 +383,7 @@ pub async fn resource_add(
                         ),
                     )
                     .await;
-                    log_monitoring(
+                    log_abuser(
                         &ctx,
                         &format!("Resources added: {}", updated.name),
                         &format!(

@@ -13,6 +13,10 @@ use crate::commands::Data;
 /// RAM usage (percent) at or above which a VPS counts as "under memory
 /// pressure" for the auto-suspend rule.
 pub const AUTO_SUSPEND_RAM_PCT: f64 = 85.0;
+/// RAM usage (percent) at or above which a VPS is flagged as a potential
+/// abuser / high-spec user and logged to the abuser channel (early warning,
+/// below the auto-suspend threshold).
+pub const ABUSER_WARN_RAM_PCT: f64 = 80.0;
 /// How long RAM must stay at/above [`AUTO_SUSPEND_RAM_PCT`] before a VPS is
 /// auto-suspended (5 minutes).
 pub const AUTO_SUSPEND_WINDOW_SECS: i64 = 300;
@@ -300,12 +304,15 @@ fn auto_suspend_step(tracker: Option<i64>, now: i64, mem_pct: f64) -> (Option<i6
 /// has been pinned there for [`AUTO_SUSPEND_WINDOW_SECS`] or more.
 ///
 /// `trackers` maps VPS id -> timestamp of the first sample in the current
-/// continuous high-RAM stretch; it persists across sweeps. `http` (when
-/// provided) is used to post each suspension to the owning guild's private log
-/// channel. Returns the number of VPS suspended by this sweep.
+/// continuous high-RAM stretch; `warned` tracks VPS ids that already have an
+/// outstanding abuser warning (so the >=80% alert fires once per episode).
+/// Both persist across sweeps. `http` (when provided) is used to post
+/// suspensions and abuser flags to the owning guild's private log channels.
+/// Returns the number of VPS suspended by this sweep.
 pub async fn auto_suspend_sweep(
     data: &Data,
     trackers: &DashMap<String, i64>,
+    warned: &DashMap<String, i64>,
     http: Option<&serenity::Http>,
 ) -> crate::errors::Result<usize> {
     let now = Utc::now().timestamp();
@@ -327,6 +334,35 @@ pub async fn auto_suspend_sweep(
                 continue;
             }
         };
+        // Abuser / high-specs early warning: RAM at/above the warn threshold.
+        // Fires once per episode (until RAM drops back below the threshold).
+        if mem_pct >= ABUSER_WARN_RAM_PCT {
+            if !warned.contains_key(&vps.id) {
+                warned.insert(vps.id.clone(), now);
+                if let (Some(gid), Some(http)) = (vps.guild_id, http) {
+                    crate::logging::channels::log_event(
+                        data,
+                        http,
+                        gid,
+                        crate::logging::channels::LogKind::Abuser,
+                        &format!("High RAM usage: {}", vps.name),
+                        &format!(
+                            "**{}** (owner <@{}>) is using **{mem_pct:.0}%** RAM (>= {:.0}%). \
+                             Flagged as a potential abuser / high-spec user. It will be \
+                             auto-suspended if RAM stays >= {:.0}% for {} minutes.",
+                            vps.name,
+                            vps.owner_id,
+                            ABUSER_WARN_RAM_PCT,
+                            AUTO_SUSPEND_RAM_PCT,
+                            AUTO_SUSPEND_WINDOW_SECS / 60
+                        ),
+                    )
+                    .await;
+                }
+            }
+        } else {
+            warned.remove(&vps.id);
+        }
         let tracker = trackers.get(&vps.id).map(|e| *e);
         let (next, should_suspend) = auto_suspend_step(tracker, now, mem_pct);
         match next {
@@ -387,7 +423,8 @@ pub async fn auto_suspend_sweep(
         );
         if stopped {
             suspended += 1;
-            // Post to the owning guild's private suspension log channel.
+            // Post to the owning guild's private suspension log channel, and
+            // record the abuser / high-spec flag in the abuser channel.
             if let (Some(gid), Some(http)) = (vps.guild_id, http) {
                 crate::logging::channels::log_event(
                     data,
@@ -404,9 +441,28 @@ pub async fn auto_suspend_sweep(
                     ),
                 )
                 .await;
+                crate::logging::channels::log_event(
+                    data,
+                    http,
+                    gid,
+                    crate::logging::channels::LogKind::Abuser,
+                    &format!("Auto-suspended (abuser): {}", vps.name),
+                    &format!(
+                        "**{}** (owner <@{}>) was auto-suspended for sustained RAM pressure \
+                         ({:.0}% >= {:.0}% for {} minutes). Recorded as an abuser / high-spec \
+                         user.",
+                        vps.name,
+                        vps.owner_id,
+                        mem_pct,
+                        AUTO_SUSPEND_RAM_PCT,
+                        AUTO_SUSPEND_WINDOW_SECS / 60
+                    ),
+                )
+                .await;
             }
         }
         trackers.remove(&vps.id);
+        warned.remove(&vps.id);
     }
     Ok(suspended)
 }
@@ -415,9 +471,10 @@ pub async fn auto_suspend_sweep(
 /// pinned at/above the RAM threshold for the sustained window.
 async fn auto_suspend_loop(data: Arc<Data>, http: Arc<serenity::Http>, interval: Duration) {
     let trackers: DashMap<String, i64> = DashMap::new();
+    let warned: DashMap<String, i64> = DashMap::new();
     loop {
         tokio::time::sleep(interval).await;
-        if let Err(e) = auto_suspend_sweep(&data, &trackers, Some(http.as_ref())).await {
+        if let Err(e) = auto_suspend_sweep(&data, &trackers, &warned, Some(http.as_ref())).await {
             tracing::warn!(target: "tasks", "auto-suspend sweep failed: {e}");
         }
     }
@@ -568,7 +625,13 @@ mod tests {
             card_authors: Arc::new(dashmap::DashMap::new()),
         };
         let trackers: DashMap<String, i64> = DashMap::new();
-        assert_eq!(auto_suspend_sweep(&data, &trackers, None).await.unwrap(), 0);
+        let warned: DashMap<String, i64> = DashMap::new();
+        assert_eq!(
+            auto_suspend_sweep(&data, &trackers, &warned, None)
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

@@ -1,11 +1,12 @@
-//! Per-guild private log channels: creation, monitoring and suspension.
+//! Per-guild private log channels: creation, abuser/high-specs, suspension and
+//! a materials hub.
 //!
-//! Each server the bot runs in gets three admin-only text channels. They are
+//! Each server the bot runs in gets four admin-only text channels. They are
 //! created on demand (the first time an event needs them) and their ids are
 //! stored in `guild_settings`; later events reuse the stored ids without any
-//! extra Discord round-trips. Every event is routed to the channel matching
-//! its kind. All Discord calls here are best-effort: a failure is logged and
-//! never bubbles up into a user-facing command.
+//! extra Discord round-trips. Every event is routed to the channel matching its
+//! kind. All Discord calls here are best-effort: a failure is logged and never
+//! bubbles up into a user-facing command.
 
 use std::collections::HashMap;
 
@@ -21,20 +22,26 @@ use crate::errors::Result;
 
 /// Channel name for VPS creation events.
 pub const CREATION_CHANNEL: &str = "auralix-creation-logs";
-/// Channel name for monitoring / auto-suspend decisions.
-pub const MONITORING_CHANNEL: &str = "auralix-monitoring-logs";
-/// Channel name for suspension events.
+/// Channel name for abuser / high-specs events (RAM warnings, auto-suspends,
+/// resource changes). Absorbs the former monitoring channel.
+pub const ABUSER_CHANNEL: &str = "auralix-abuser-logs";
+/// Channel name for suspension / resume events.
 pub const SUSPENSION_CHANNEL: &str = "auralix-suspension-logs";
+/// Channel name for the bot's logos & materials hub.
+pub const MATERIALS_CHANNEL: &str = "auralix-materials";
 
 /// The kind of event being logged, which selects the target channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogKind {
     /// A VPS was created.
     Creation,
-    /// A monitoring / resource decision (e.g. auto-suspend).
-    Monitoring,
+    /// An abuser / high-specs signal: RAM warning, auto-suspend record or a
+    /// resource change.
+    Abuser,
     /// A VPS was suspended or resumed.
     Suspension,
+    /// A bot logo / material posting.
+    Materials,
 }
 
 impl LogKind {
@@ -42,8 +49,9 @@ impl LogKind {
     pub fn channel_name(self) -> &'static str {
         match self {
             LogKind::Creation => CREATION_CHANNEL,
-            LogKind::Monitoring => MONITORING_CHANNEL,
+            LogKind::Abuser => ABUSER_CHANNEL,
             LogKind::Suspension => SUSPENSION_CHANNEL,
+            LogKind::Materials => MATERIALS_CHANNEL,
         }
     }
 
@@ -51,17 +59,54 @@ impl LogKind {
     pub fn label(self) -> &'static str {
         match self {
             LogKind::Creation => "VPS creation",
-            LogKind::Monitoring => "Monitoring",
+            LogKind::Abuser => "Abuser / high-specs",
             LogKind::Suspension => "Suspension",
+            LogKind::Materials => "Materials",
         }
     }
 
-    /// The id column of a [`crate::db::guilds::GuildSettings`] row for this kind.
+    /// Embed accent color for this kind.
+    pub fn color(self) -> u32 {
+        match self {
+            LogKind::Creation => crate::ui::tokens::SUCCESS,
+            LogKind::Abuser => crate::ui::tokens::WARNING,
+            LogKind::Suspension => crate::ui::tokens::SUSPENDED,
+            LogKind::Materials => crate::ui::tokens::ACCENT,
+        }
+    }
+
+    /// The id column of a [`guilds::GuildSettings`] row for this kind.
     fn stored(self, s: &guilds::GuildSettings) -> Option<String> {
         match self {
             LogKind::Creation => s.log_creation_channel.clone(),
-            LogKind::Monitoring => s.log_monitoring_channel.clone(),
+            LogKind::Abuser => s.log_abuser_channel.clone(),
             LogKind::Suspension => s.log_suspension_channel.clone(),
+            LogKind::Materials => s.log_materials_channel.clone(),
+        }
+    }
+}
+
+/// The four private log channel ids provisioned for a guild.
+#[derive(Debug, Clone, Copy)]
+pub struct LogChannels {
+    /// Creation log channel id.
+    pub creation: u64,
+    /// Abuser / high-specs log channel id.
+    pub abuser: u64,
+    /// Suspension log channel id.
+    pub suspension: u64,
+    /// Materials hub channel id.
+    pub materials: u64,
+}
+
+impl LogChannels {
+    /// The channel id for `kind`.
+    pub fn get(self, kind: LogKind) -> u64 {
+        match kind {
+            LogKind::Creation => self.creation,
+            LogKind::Abuser => self.abuser,
+            LogKind::Suspension => self.suspension,
+            LogKind::Materials => self.materials,
         }
     }
 }
@@ -104,23 +149,29 @@ fn admin_overwrites(
     out
 }
 
-/// Ensure the three private log channels exist in `guild_id`, creating any that
+/// Ensure the four private log channels exist in `guild_id`, creating any that
 /// are missing (locked to admins) and reusing any that already exist. Persists
-/// their ids and returns `(creation, monitoring, suspension)`.
+/// their ids. When the materials channel is newly created, the bot posts its
+/// logo + asset reference there.
 pub async fn ensure_log_channels(
     data: &Data,
     http: &serenity::Http,
     guild_id: serenity::GuildId,
-) -> Result<(u64, u64, u64)> {
+) -> Result<LogChannels> {
     let guild = http.get_guild(guild_id).await?;
     let channels = http.get_channels(guild_id).await.unwrap_or_default();
     let bot_id = http.get_current_user().await.ok().map(|u| u.id);
     let overwrites = admin_overwrites(&guild.roles, guild_id.everyone_role(), bot_id);
-    let mut ids: [u64; 3] = [0; 3];
-    for (idx, name) in [CREATION_CHANNEL, MONITORING_CHANNEL, SUSPENSION_CHANNEL]
-        .into_iter()
-        .enumerate()
-    {
+
+    let names = [
+        CREATION_CHANNEL,
+        ABUSER_CHANNEL,
+        SUSPENSION_CHANNEL,
+        MATERIALS_CHANNEL,
+    ];
+    let mut ids: [u64; 4] = [0; 4];
+    let mut materials_new = false;
+    for (idx, name) in names.into_iter().enumerate() {
         // Reuse an existing text channel with this name when present.
         let existing = channels
             .iter()
@@ -134,24 +185,84 @@ pub async fn ensure_log_channels(
                         http,
                         CreateChannel::new(name)
                             .kind(ChannelType::Text)
-                            .topic(format!("Auralix private {} log channel.", name))
+                            .topic(format!("Auralix private {} channel.", name))
                             .permissions(overwrites.clone()),
                     )
                     .await?;
+                if name == MATERIALS_CHANNEL {
+                    materials_new = true;
+                }
                 created.id.get()
             }
         };
         ids[idx] = id;
     }
+
+    if materials_new {
+        post_materials_intro(data, http, ids[3]).await;
+    }
+
     guilds::set_log_channels(
         data.db.pool(),
         guild_id.get(),
         Some(ids[0]),
         Some(ids[1]),
         Some(ids[2]),
+        Some(ids[3]),
     )
     .await?;
-    Ok((ids[0], ids[1], ids[2]))
+    Ok(LogChannels {
+        creation: ids[0],
+        abuser: ids[1],
+        suspension: ids[2],
+        materials: ids[3],
+    })
+}
+
+/// Post the bot's logo and an asset reference into the materials hub channel so
+/// admins always have the official branding on hand.
+async fn post_materials_intro(data: &Data, http: &serenity::Http, channel_id: u64) {
+    let brand = &data.config.brand;
+    let mut embed = crate::ui::card::base_embed(
+        format!(
+            "{}Auralix materials & branding",
+            crate::ui::emoji::icon_spaced("manage")
+        ),
+        "This is the bot's branding hub. Below are the official Auralix logos and visual \
+         assets — reuse them for the server, banners, docs or socials.",
+        crate::ui::tokens::ACCENT,
+        "materials",
+        brand,
+    );
+    let mut assets = String::new();
+    match crate::ui::branding::brand_logo() {
+        Some(logo) => {
+            embed = embed.image(logo);
+            assets.push_str(&format!("**Brand logo:** `{logo}`\n"));
+        }
+        None => assets.push_str("**Brand logo:** not configured.\n"),
+    }
+    if let Some(base) = crate::ui::branding::author_icon() {
+        if let Some((dir, _)) = base.rsplit_once('/') {
+            assets.push_str(&format!(
+                "**Status icons:** `{dir}/running.gif`, `{dir}/stopped.gif`, \
+                 `{dir}/suspended.gif`, `{dir}/creating.gif`, `{dir}/failed.gif`\n"
+            ));
+        }
+    }
+    assets.push_str("\n-# These are the bot's asset URLs. Keep this channel admin-only.");
+    embed = embed.field("Available assets", assets, false);
+    let message = serenity::CreateMessage::new().embed(embed);
+    if let Err(e) = serenity::ChannelId::new(channel_id)
+        .send_message(http, message)
+        .await
+    {
+        tracing::warn!(
+            target: "logging",
+            channel_id,
+            "failed to post materials intro: {e}"
+        );
+    }
 }
 
 /// Post an event to the matching private log channel for a guild. The channel
@@ -175,11 +286,7 @@ pub async fn log_event(
     let channel_id = match stored {
         Some(id) => id,
         None => match ensure_log_channels(data, http, guild).await {
-            Ok(ids) => match kind {
-                LogKind::Creation => ids.0,
-                LogKind::Monitoring => ids.1,
-                LogKind::Suspension => ids.2,
-            },
+            Ok(channels) => channels.get(kind),
             Err(e) => {
                 tracing::warn!(target: "logging", guild_id, "log channel setup failed: {e}");
                 return;
@@ -189,11 +296,7 @@ pub async fn log_event(
     let embed = serenity::CreateEmbed::new()
         .title(format!("[{}] {title}", kind.label()))
         .description(description)
-        .color(match kind {
-            LogKind::Creation => crate::ui::tokens::SUCCESS,
-            LogKind::Monitoring => crate::ui::tokens::INFO,
-            LogKind::Suspension => crate::ui::tokens::SUSPENDED,
-        })
+        .color(kind.color())
         .timestamp(serenity::Timestamp::now());
     let message = serenity::CreateMessage::new().embed(embed);
     match serenity::ChannelId::new(channel_id)
@@ -219,12 +322,27 @@ mod tests {
     #[test]
     fn kinds_map_to_distinct_channels() {
         assert_eq!(LogKind::Creation.channel_name(), CREATION_CHANNEL);
-        assert_eq!(LogKind::Monitoring.channel_name(), MONITORING_CHANNEL);
+        assert_eq!(LogKind::Abuser.channel_name(), ABUSER_CHANNEL);
         assert_eq!(LogKind::Suspension.channel_name(), SUSPENSION_CHANNEL);
+        assert_eq!(LogKind::Materials.channel_name(), MATERIALS_CHANNEL);
         assert_ne!(
             LogKind::Creation.channel_name(),
             LogKind::Suspension.channel_name()
         );
-        assert!(!LogKind::Monitoring.label().is_empty());
+        assert!(!LogKind::Abuser.label().is_empty());
+    }
+
+    #[test]
+    fn channels_get_routes_each_kind() {
+        let c = LogChannels {
+            creation: 1,
+            abuser: 2,
+            suspension: 3,
+            materials: 4,
+        };
+        assert_eq!(c.get(LogKind::Creation), 1);
+        assert_eq!(c.get(LogKind::Abuser), 2);
+        assert_eq!(c.get(LogKind::Suspension), 3);
+        assert_eq!(c.get(LogKind::Materials), 4);
     }
 }

@@ -1,0 +1,54 @@
+# Auralix VPS Bot Commands
+
+Prefix: `&` (configurable per server)
+
+## User commands (available to everyone / VPS users)
+
+| Command | Usage | Description |
+|---------|-------|-------------|
+| `&help` | `&help` | Show command list (role‑filtered: non‑admins see only VPS‑management commands). |
+| `&create` | `&create` | Create a new VPS (bot admin/owner only; opens Pinggy tunnel and DMs you the address/port). |
+| `&myvps` | `&myvps` | List your VPS instances. |
+| &manage | `&manage <vps-name>` | Open management panel for a VPS you own or are whitelisted on. |
+| `&ssh` | `&ssh <vps-name>` | Get SSH connection details (delivered by DM). |
+| `&ssh-status` | `&ssh-status <vps-name>` | Show SSH service status and port. |
+| `&password` | `&password <vps-name>` | View VPS root password (delivered by DM). |
+| `&ssh-add-key` | `&ssh-add-key` | Add an SSH public key to a VPS. |
+| `&ssh-keys` / `&keys` | `&ssh-keys <vps-name>` | List installed SSH keys on a VPS. |
+| `&terminal` | `&terminal <vps-name>` | Get a web terminal link for a VPS. |
+| `&tunnel-status` | `&tunnel-status <vps-name>` | Show Pinggy tunnel endpoint and port. |
+| `&start` | `&start <vps-name>` | Start your VPS. |
+| `&stop` | `&stop <vps-name>` | Stop your VPS. |
+| `&restart` | `&restart <vps-name>` | Restart your VPS. |
+
+## Admin commands (bot admins only)
+
+| Command | Usage | Description |
+|---------|-------|-------------|
+| `&delete-vps` | `&delete-vps <vps-name>` | Delete any VPS (confirmation card required). |
+| `&purge` | `&purge <vps>` | Request purge of a VPS; owner gets a confirmation DM (auto‑purges after 12h if not confirmed). |
+| `&purge-inactive confirm` | `&purge-inactive confirm` | Immediately delete all expired VPS fleet‑wide. |
+| `&stop-all` | `&stop-all` | Stop every running VPS (owner only). |
+| `&restart-all` | `&restart-all` | Restart the entire fleet. |
+| `&start-all` | `&start-all` | Start the entire fleet. |
+| `&usage` | `&usage <vps>` | Show resource usage for a VPS. |
+| `&list-all-vps` | `&list-all-vps` | List all VPS across all users. |
+| `&list-stopped-vps` | `&list-stopped-vps` | List all stopped VPS. |
+| `&list-running-vps` | `&list-running-vps` | List all running VPS. |
+| `&suspend-user` | `&suspend-user @user` | Suspend a user’s VPS instances. |
+| `&days-add` | `&days-add <vps> <days>` | Add days to a VPS expiry. |
+| `&resource-add` | `&resource-add <vps> <cpu> <ram> <disk>` | Adjust a VPS resource limits. |
+| `&ports-add-user` | `&ports-add-user <vps> <port>` | Add a port for a VPS user. |
+| `&ports-remove-user` | `&ports-remove-user <vps> <port>` | Remove a port from a VPS user. |
+
+## Owner‑only commands
+
+| Command | Usage | Description |
+|---------|-------|-------------|
+| `&stop-all` | `&stop-all` | Stop the entire fleet (bot owner only). |
+
+## Notes
+
+- Secrets (passwords, tunnel endpoints, SSH details) are delivered by DM only, never posted in channels.
+- `&create` opens a Pinggy tunnel first and DMs you the tunnel address/port.
+- Whitelisted users get access‑tool commands (ssh, password, terminal, keys, tunnel‑status) but not destructive/admin operations.

@@ -293,6 +293,126 @@ pub fn draft(
     }
 }
 
+/// A purge-decision request: an admin asked to purge a VPS and the owner has a
+/// confirmation window to keep it. Mirrors the `purge_requests` row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PurgeRequest {
+    /// Row id.
+    pub id: i64,
+    /// VPS id (mirrors its name).
+    pub vps_id: String,
+    /// VPS name, kept for DM copy even if the row is later removed.
+    pub vps_name: String,
+    /// Owner Discord id (TEXT).
+    pub owner_id: String,
+    /// Admin who requested the purge (TEXT).
+    pub requested_by: String,
+    /// Guild the VPS belongs to (TEXT), when known.
+    pub guild_id: Option<String>,
+    /// Unix ts when an unconfirmed request is auto-purged.
+    pub deadline: i64,
+    /// `pending` | `confirmed` | `purged` | `cancelled`.
+    pub status: String,
+    /// Created unix ts.
+    pub created_at: i64,
+    /// Updated unix ts.
+    pub updated_at: i64,
+}
+
+impl PurgeRequest {
+    /// Owner as a numeric id.
+    pub fn owner(&self) -> u64 {
+        self.owner_id.parse().unwrap_or(0)
+    }
+    /// Requesting admin as a numeric id.
+    pub fn requester(&self) -> u64 {
+        self.requested_by.parse().unwrap_or(0)
+    }
+    /// Guild as a numeric id, when known.
+    pub fn guild(&self) -> Option<u64> {
+        self.guild_id.as_deref().and_then(|g| g.parse().ok())
+    }
+}
+
+/// Record a new pending purge request. Returns its row id.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_purge_request(
+    pool: &SqlitePool,
+    vps_id: &str,
+    vps_name: &str,
+    owner_id: u64,
+    requested_by: u64,
+    guild_id: Option<u64>,
+    deadline: i64,
+) -> Result<i64> {
+    let now = Utc::now().timestamp();
+    let res = sqlx::query(
+        "INSERT INTO purge_requests (vps_id, vps_name, owner_id, requested_by, guild_id, deadline,
+         status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+    )
+    .bind(vps_id)
+    .bind(vps_name)
+    .bind(owner_id.to_string())
+    .bind(requested_by.to_string())
+    .bind(guild_id.map(|g| g.to_string()))
+    .bind(deadline)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// The active (`pending`) purge request for a VPS, if any.
+pub async fn active_purge_request(pool: &SqlitePool, vps_id: &str) -> Result<Option<PurgeRequest>> {
+    let row = sqlx::query_as::<_, PurgeRequest>(
+        "SELECT * FROM purge_requests WHERE vps_id = ? AND status = 'pending'
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(vps_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Set a purge request's status.
+pub async fn set_purge_status(pool: &SqlitePool, id: i64, status: &str) -> Result<()> {
+    sqlx::query("UPDATE purge_requests SET status = ?, updated_at = ? WHERE id = ?")
+        .bind(status)
+        .bind(Utc::now().timestamp())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Cancel any pending purge requests for a VPS (used when a fresh request
+/// supersedes an older one). Returns how many were cancelled.
+pub async fn cancel_pending_purges(pool: &SqlitePool, vps_id: &str) -> Result<u64> {
+    let res = sqlx::query(
+        "UPDATE purge_requests SET status = 'cancelled', updated_at = ?
+         WHERE vps_id = ? AND status = 'pending'",
+    )
+    .bind(Utc::now().timestamp())
+    .bind(vps_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// Pending purge requests whose confirmation window has elapsed.
+pub async fn expired_pending_purges(pool: &SqlitePool, now: i64) -> Result<Vec<PurgeRequest>> {
+    let rows = sqlx::query_as::<_, PurgeRequest>(
+        "SELECT * FROM purge_requests WHERE status = 'pending' AND deadline <= ?
+         ORDER BY deadline ASC",
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +505,61 @@ mod tests {
         insert(&pool, &v).await.unwrap();
         set_suspended(&pool, &v.id, true).await.unwrap();
         assert!(get(&pool, "sus-1").await.unwrap().unwrap().suspended);
+    }
+
+    #[tokio::test]
+    async fn purge_request_lifecycle() {
+        let pool = db().await;
+        let now = Utc::now().timestamp();
+        let future = now + 12 * 3600;
+
+        // A fresh pending request is active and not yet expired.
+        let id = create_purge_request(&pool, "web-1", "web-1", 42, 7, Some(99), future)
+            .await
+            .unwrap();
+        assert!(id > 0);
+        let active = active_purge_request(&pool, "web-1").await.unwrap().unwrap();
+        assert_eq!(active.id, id);
+        assert_eq!(active.owner(), 42);
+        assert_eq!(active.requester(), 7);
+        assert_eq!(active.guild(), Some(99));
+        assert_eq!(active.status, "pending");
+        assert!(expired_pending_purges(&pool, now).await.unwrap().is_empty());
+
+        // Once the deadline passes it shows up as expired.
+        let expired = expired_pending_purges(&pool, future + 1).await.unwrap();
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].vps_name, "web-1");
+
+        // Confirming removes it from the active/expired pools.
+        set_purge_status(&pool, id, "confirmed").await.unwrap();
+        assert!(active_purge_request(&pool, "web-1")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(expired_pending_purges(&pool, future + 1)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn purge_request_cancel_supersedes() {
+        let pool = db().await;
+        let now = Utc::now().timestamp();
+        create_purge_request(&pool, "web-2", "web-2", 1, 2, None, now + 3600)
+            .await
+            .unwrap();
+        assert!(active_purge_request(&pool, "web-2")
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(cancel_pending_purges(&pool, "web-2").await.unwrap(), 1);
+        assert!(active_purge_request(&pool, "web-2")
+            .await
+            .unwrap()
+            .is_none());
+        // Cancelling again is a no-op.
+        assert_eq!(cancel_pending_purges(&pool, "web-2").await.unwrap(), 0);
     }
 }

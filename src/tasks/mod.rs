@@ -18,6 +18,8 @@ pub const AUTO_SUSPEND_RAM_PCT: f64 = 85.0;
 pub const AUTO_SUSPEND_WINDOW_SECS: i64 = 300;
 /// How often the auto-suspend loop samples memory.
 const AUTO_SUSPEND_INTERVAL_SECS: u64 = 30;
+/// How often the purge-deadline loop checks for lapsed confirmations.
+const PURGE_DEADLINE_INTERVAL_SECS: u64 = 60;
 
 /// Spawn every background task. Each loop logs its own failures and keeps
 /// running; none of them can take the process down. `http` lets the
@@ -35,6 +37,11 @@ pub async fn spawn_all(data: Arc<Data>, http: Arc<serenity::Http>) {
         data.clone(),
         http.clone(),
         Duration::from_secs(AUTO_SUSPEND_INTERVAL_SECS),
+    ));
+    tokio::spawn(purge_deadline_loop(
+        data.clone(),
+        http.clone(),
+        Duration::from_secs(PURGE_DEADLINE_INTERVAL_SECS),
     ));
     if data.config.ai_enabled {
         tokio::spawn(ai_recovery_loop(
@@ -412,6 +419,73 @@ async fn auto_suspend_loop(data: Arc<Data>, http: Arc<serenity::Http>, interval:
         tokio::time::sleep(interval).await;
         if let Err(e) = auto_suspend_sweep(&data, &trackers, Some(http.as_ref())).await {
             tracing::warn!(target: "tasks", "auto-suspend sweep failed: {e}");
+        }
+    }
+}
+
+/// One purge-deadline sweep: auto-purge every pending purge request whose
+/// confirmation window has elapsed, and DM the owner a "no confirmation"
+/// notice. Returns the number of VPS purged by this sweep.
+pub async fn sweep_purge_deadlines(
+    data: &Data,
+    http: &serenity::Http,
+) -> crate::errors::Result<usize> {
+    let now = Utc::now().timestamp();
+    let expired = crate::vps::repo::expired_pending_purges(data.db.pool(), now).await?;
+    let mut purged = 0usize;
+    for req in expired {
+        // Delete the instance if it still exists (it may already be gone).
+        if let Ok(Some(vps)) = crate::vps::repo::get(data.db.pool(), &req.vps_id).await {
+            let _ = crate::vps::delete(&data.db, &data.runtimes, &vps).await;
+        }
+        let _ = crate::vps::repo::set_purge_status(data.db.pool(), req.id, "purged").await;
+        crate::security::audit::record(
+            &data.db,
+            0,
+            None,
+            "purge-deadline",
+            &req.vps_name,
+            "ok",
+            "no confirmation within the window; VPS auto-purged",
+        )
+        .await;
+        // DM the owner the "no confirmation" notice.
+        let body = crate::commands::purge::no_confirmation_dm_body(&req.vps_name);
+        let embed = crate::ui::card::base_embed(
+            format!("{}Auto-purged", crate::ui::emoji::icon_spaced("delete")),
+            body,
+            crate::ui::tokens::ERROR,
+            "vps",
+            &data.config.brand,
+        );
+        let message = serenity::CreateMessage::new().embed(embed);
+        if let Err(e) = serenity::UserId::new(req.owner())
+            .direct_message(http, message)
+            .await
+        {
+            tracing::warn!(
+                target: "tasks",
+                owner = req.owner(),
+                "auto-purge no-confirmation DM failed: {e}"
+            );
+        }
+        tracing::warn!(
+            target: "tasks",
+            vps = %req.vps_name,
+            "purge deadline elapsed with no confirmation; VPS purged"
+        );
+        purged += 1;
+    }
+    Ok(purged)
+}
+
+/// Purge-deadline loop: auto-purge VPS whose owners never confirmed within the
+/// 12-hour window.
+async fn purge_deadline_loop(data: Arc<Data>, http: Arc<serenity::Http>, interval: Duration) {
+    loop {
+        tokio::time::sleep(interval).await;
+        if let Err(e) = sweep_purge_deadlines(&data, &http).await {
+            tracing::warn!(target: "tasks", "purge deadline sweep failed: {e}");
         }
     }
 }

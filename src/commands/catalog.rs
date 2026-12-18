@@ -349,7 +349,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         example: "purge web-1",
         category: "vps",
         permission: Permission::Admin,
-        description: "Ask the owner to Keep or Purge a VPS (by DM)",
+        description: "Request a purge; the owner has 12h to confirm or it is deleted",
     },
     CommandInfo {
         name: "purge-inactive",

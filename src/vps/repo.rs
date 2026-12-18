@@ -562,4 +562,106 @@ mod tests {
         // Cancelling again is a no-op.
         assert_eq!(cancel_pending_purges(&pool, "web-2").await.unwrap(), 0);
     }
+
+    #[tokio::test]
+    async fn legacy_vps_id_migration_rewrites_ids_and_references() {
+        let pool = db().await;
+        // Simulate a row created before ids were unified with names.
+        let mut v = sample("daman-jot-vps-3", 42);
+        v.id = "vps-56558258".into();
+        insert(&pool, &v).await.unwrap();
+        let old = "vps-56558258";
+        let name = "daman-jot-vps-3";
+        for sql in [
+            "INSERT INTO metrics (vps_id, ts) VALUES (?, 1)",
+            "INSERT INTO alerts (vps_id, kind, message, created_at) VALUES (?, 'x', 'y', 1)",
+            "INSERT INTO thresholds (guild_id, vps_id) VALUES ('1', ?)",
+            "INSERT INTO snapshots (vps_id, name, created_at) VALUES (?, 's', 1)",
+            "INSERT INTO ports (vps_id, port, protocol, created_at) VALUES (?, 80, 'tcp', 1)",
+            "INSERT INTO ssh_keys (vps_id, fingerprint, public_key, created_at) VALUES (?, 'fp', 'pk', 1)",
+            "INSERT INTO shares (vps_id, token, created_at) VALUES (?, 'tok', 1)",
+            "INSERT INTO whitelist (vps_id, user_id, created_at) VALUES (?, '7', 1)",
+            "INSERT INTO suspensions (vps_id, actor_id, action, created_at) VALUES (?, '7', 'suspend', 1)",
+            "INSERT INTO anti_mining (vps_id, created_at) VALUES (?, 1)",
+        ] {
+            sqlx::query(sql).bind(old).execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO purge_requests
+                (vps_id, vps_name, owner_id, requested_by, deadline, created_at, updated_at)
+             VALUES (?, ?, '42', '7', 1, 1, 1)",
+        )
+        .bind(old)
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for key in [
+            format!("pw:{old}:root"),
+            format!("pinggy-fwd:{old}:22"),
+            format!("ssh-setup:{old}"),
+        ] {
+            sqlx::query("INSERT INTO keyvals (key, value, updated_at) VALUES (?, 'v', 1)")
+                .bind(&key)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        sqlx::raw_sql(include_str!("../../migrations/0005_vps_id_equals_name.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let id: String = sqlx::query_as::<_, (String,)>("SELECT id FROM vps WHERE name = ?")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(id, name);
+        for table in [
+            "metrics",
+            "alerts",
+            "thresholds",
+            "snapshots",
+            "ports",
+            "ssh_keys",
+            "shares",
+            "whitelist",
+            "suspensions",
+            "anti_mining",
+            "purge_requests",
+        ] {
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE vps_id = ?");
+            let new_count: i64 = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(sql.clone()))
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .0;
+            let old_count: i64 = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(sql))
+                .bind(old)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .0;
+            assert_eq!(new_count, 1, "{table} should reference the new id");
+            assert_eq!(old_count, 0, "{table} still references the old id");
+        }
+        for key in [
+            format!("pw:{name}:root"),
+            format!("pinggy-fwd:{name}:22"),
+            format!("ssh-setup:{name}"),
+        ] {
+            let count: i64 =
+                sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM keyvals WHERE key = ?")
+                    .bind(&key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                    .0;
+            assert_eq!(count, 1, "missing migrated key {key}");
+        }
+    }
 }
